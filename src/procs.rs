@@ -177,6 +177,63 @@ pub fn scan() -> Result<Scan, ()> {
     Ok(scan)
 }
 
+/// The kernel's mark on its own threads (`PF_KTHREAD`), in the flags of
+/// /proc/<pid>/stat. No program can set it on itself.
+const KERNEL_THREAD: u64 = 0x0020_0000;
+
+/// Whether a /proc/<pid>/stat is one of the kernel's own threads. Such a
+/// thread never becomes a program, whatever its name.
+pub(crate) fn kernel_thread(stat: &str) -> bool {
+    stat.rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().nth(6))
+        .and_then(|flags| flags.parse::<u64>().ok())
+        .is_some_and(|flags| flags & KERNEL_THREAD != 0)
+}
+
+/// The kernel's own threads, about half of what /proc lists: the scans that
+/// run each second read them once instead of every time.
+#[derive(Default)]
+pub(crate) struct KernelThreads {
+    seen: std::collections::HashSet<u32>,
+    /// When they're all looked at again: a program could get the number of
+    /// one that ended between two scans.
+    again: Option<std::time::Instant>,
+}
+
+impl KernelThreads {
+    const AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// A new scan, of the processes in `alive`.
+    pub(crate) fn scan(&mut self, alive: &std::collections::HashSet<u32>) {
+        let now = std::time::Instant::now();
+        if self.again.is_none_or(|at| now >= at) {
+            self.seen.clear();
+            self.again = Some(now + Self::AGAIN);
+        }
+        self.seen.retain(|pid| alive.contains(pid));
+    }
+
+    pub(crate) fn has(&self, pid: u32) -> bool {
+        self.seen.contains(&pid)
+    }
+
+    /// Remembers `pid` when its `stat` says it's one.
+    pub(crate) fn note(&mut self, pid: u32, stat: &str) -> bool {
+        let is = kernel_thread(stat);
+        if is {
+            self.seen.insert(pid);
+        }
+        is
+    }
+
+    /// The same for one whose command line is empty, as theirs always is.
+    pub(crate) fn look(&mut self, root: &Path, pid: u32) {
+        if let Ok(stat) = fs::read_to_string(root.join(pid.to_string()).join("stat")) {
+            self.note(pid, &stat);
+        }
+    }
+}
+
 /// How often [`Scanner`] re-reads every process, not just new ones: a
 /// running process can start a different program.
 const FULL: std::time::Duration = std::time::Duration::from_secs(2);
@@ -189,6 +246,7 @@ const SCREENS: std::time::Duration = std::time::Duration::from_secs(5);
 /// the X server only every [`SCREENS`].
 pub struct Scanner {
     known: std::collections::HashMap<u32, Option<Sharer>>,
+    kernel: KernelThreads,
     next_full: std::time::Instant,
     frames: Vec<u64>,
     next_screens: std::time::Instant,
@@ -200,6 +258,7 @@ impl Default for Scanner {
         let now = std::time::Instant::now();
         Self {
             known: Default::default(),
+            kernel: Default::default(),
             next_full: now,
             frames: Vec::new(),
             next_screens: now,
@@ -229,9 +288,17 @@ impl Scanner {
         let current = pids(root)?;
         let alive: std::collections::HashSet<u32> = current.iter().copied().collect();
         self.known.retain(|pid, _| alive.contains(pid));
+        self.kernel.scan(&alive);
         for pid in current {
+            if self.kernel.has(pid) {
+                continue;
+            }
             if full || !self.known.contains_key(&pid) {
-                self.known.insert(pid, sharer_at(root, pid));
+                let (sharer, no_words) = look_at(root, pid);
+                if no_words {
+                    self.kernel.look(root, pid);
+                }
+                self.known.insert(pid, sharer);
             }
         }
         if now >= self.next_screens {
@@ -365,16 +432,23 @@ pub(crate) fn pids(root: &Path) -> Result<Vec<u32>, ()> {
 /// What the process `pid` is, if it shares or watches the screen. Processes
 /// can exit between listing and reading; those are skipped quietly.
 fn sharer_at(root: &Path, pid: u32) -> Option<Sharer> {
+    look_at(root, pid).0
+}
+
+/// The same, and whether its command line is empty.
+fn look_at(root: &Path, pid: u32) -> (Option<Sharer>, bool) {
     let dir = root.join(pid.to_string());
-    let meta = fs::metadata(&dir).ok()?;
     let cmdline = fs::read(dir.join("cmdline")).unwrap_or_default();
     let comm = fs::read_to_string(dir.join("comm")).unwrap_or_default();
-    identify(&cmdline, &comm).map(|(program, tool)| Sharer {
-        pid,
-        uid: meta.uid(),
-        program,
-        tool,
-    })
+    let sharer = identify(&cmdline, &comm).and_then(|(program, tool)| {
+        Some(Sharer {
+            pid,
+            uid: fs::metadata(&dir).ok()?.uid(),
+            program,
+            tool,
+        })
+    });
+    (sharer, cmdline.is_empty())
 }
 
 #[allow(clippy::result_unit_err)]
@@ -656,5 +730,46 @@ mod tests {
         assert_eq!(scan.found.len(), 1);
         assert_eq!((scan.found[0].pid, scan.found[0].tool), (41, "Veyon"));
         assert!(!scan.hidden);
+    }
+
+    #[test]
+    fn only_the_kernels_own_threads_are_skipped() {
+        let root = crate::test_dir::TestDir::new("kernel_threads");
+        let put = |pid: u32, comm: &str, cmdline: &str, flags: u64| {
+            let dir = root.path.join(pid.to_string());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("comm"), format!("{comm}\n")).unwrap();
+            fs::write(dir.join("cmdline"), cmdline).unwrap();
+            fs::write(
+                dir.join("stat"),
+                format!("{pid} ({comm}) S 2 0 0 0 -1 {flags} 0"),
+            )
+            .unwrap();
+        };
+        put(10, "kworker/0:1", "", KERNEL_THREAD | 0x40);
+        // Dressed up as one, name and empty command line, but not one.
+        put(11, "kworker/0:2) S", "", 0x40_0000);
+        let mut s = Scanner::default();
+        let found = |s: &mut Scanner| {
+            s.next_full = std::time::Instant::now();
+            s.scan_root(&root.path, "/nonexistent", "/nonexistent")
+                .unwrap()
+                .found
+                .len()
+        };
+        assert_eq!(found(&mut s), 0);
+        assert!(s.kernel.has(10) && !s.kernel.has(11));
+        put(11, "x11vnc", "x11vnc\0", 0x40_0000);
+        assert_eq!(found(&mut s), 1);
+        // One that ended, its number a program's at the next scan but one.
+        fs::rename(root.path.join("10"), root.path.join("gone")).unwrap();
+        assert_eq!(found(&mut s), 1);
+        put(10, "x11vnc", "x11vnc\0", 0x40_0000);
+        assert_eq!(found(&mut s), 2);
+        // Even between two scans, it's found when all are looked at again.
+        s.kernel.seen.insert(10);
+        s.kernel.again = Some(std::time::Instant::now());
+        assert_eq!(found(&mut s), 2);
+        assert!(!s.kernel.has(10));
     }
 }

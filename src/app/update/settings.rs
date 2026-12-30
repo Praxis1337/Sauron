@@ -256,6 +256,8 @@ impl App {
         self.camera_in_use = false;
         self.microphone_in_use = false;
         self.own_camera_use = false;
+        // With when they came on.
+        self.desktop_clock.camera = None;
     }
 }
 

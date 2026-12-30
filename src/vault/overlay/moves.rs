@@ -18,6 +18,11 @@ const COMPUTER: &str = "computer";
 /// How many bytes there are.
 const SIZE: &str = "size";
 
+/// Nothing was deleted from the folder yet: it has everything, whatever is
+/// changed in it since, and the backup is a copy nobody needs. Older versions
+/// didn't write this, so a note without it says nothing about that.
+const UNTOUCHED: &str = "untouched";
+
 /// Where an original moved to the local disk is noted before the folder is
 /// emptied, until its encrypted copy is set up: if anything stops it half
 /// way, the copy can still be found.
@@ -26,15 +31,77 @@ pub(super) fn move_journal(p: &AppPaths, path: &Path) -> PathBuf {
 }
 /// Note, before `path` is emptied, that its files are in the backup `kept`:
 /// whose they are, on which computer, and how much there is.
+#[cfg(test)]
 pub(super) fn note_move(p: &AppPaths, path: &Path, kept: &Path) -> Result<()> {
+    let stage = note(p, path, kept, kept)?;
+    move_new(&stage.0, &move_journal(p, path))
+}
+/// The same for a copy that was just made. The note is ready before the
+/// copy gets its name, and in its place right after: never one without the
+/// other for longer than that.
+pub(super) fn keep_noted(p: &AppPaths, path: &Path, copied: backup::Copied) -> Result<PathBuf> {
+    let noted = note(p, path, copied.dir(), &copied.whole).and_then(|stage| {
+        put(&stage.0.join(UNTOUCHED), b"1\n")?;
+        sync_dir(&stage.0)?;
+        Ok(stage)
+    });
+    let stage = match noted {
+        Ok(stage) => stage,
+        Err(e) => {
+            copied.discard();
+            return Err(e);
+        }
+    };
+    let kept = copied.keep()?;
+    if let Err(e) = move_new(&stage.0, &move_journal(p, path)) {
+        backup::delete_unneeded(&kept);
+        return Err(e);
+    }
+    Ok(kept)
+}
+/// Whether the folder of a noted move surely still has everything.
+pub(super) fn untouched(p: &AppPaths, path: &Path) -> bool {
+    move_journal(p, path).join(UNTOUCHED).is_file()
+}
+/// Before anything of the original is deleted.
+pub(super) fn no_longer_untouched(p: &AppPaths, path: &Path) -> Result<()> {
+    let journal = move_journal(p, path);
+    match fs::remove_file(journal.join(UNTOUCHED)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(err(e)),
+        Ok(()) => sync_dir(&journal),
+    }
+}
+/// Drop a note whose backup can't be reached and isn't needed (see
+/// [`pending_backup`]). Returns where that copy is, if it may still exist.
+pub(super) fn forget_unreachable(p: &AppPaths, path: &Path) -> Result<Option<String>> {
+    let journal = move_journal(p, path);
+    if !journal.try_exists().map_err(err)? {
+        return Ok(None);
+    }
+    let left = unfinished(p, &journal, Some(path.to_path_buf()));
+    forget_move(p, path)?;
+    let here = crate::share::discovery::local_hostname();
+    Ok(left.and_then(|left| {
+        let computer = left.computer.filter(|name| *name != here)?;
+        Some(format!(
+            "An unencrypted copy of {} is still at {} on the computer {computer}: delete it there.",
+            path.display(),
+            left.backup.display()
+        ))
+    }))
+}
+/// A note, not yet in its place, of files that are at `now` and will be at
+/// `kept`.
+fn note(p: &AppPaths, path: &Path, now: &Path, kept: &Path) -> Result<Temp> {
     let stage = Temp::new(&p.vault_dir)?;
     let computer = crate::share::discovery::local_hostname();
-    let size = space::sizes(kept, &p.vault_dir)?.plain.to_string();
+    let size = space::sizes(now, &p.vault_dir)?.plain.to_string();
     put(&stage.0.join(PATH), path.as_os_str().as_bytes())?;
     put(&stage.0.join(COMPUTER), computer.as_bytes())?;
     put(&stage.0.join(SIZE), size.as_bytes())?;
     backup::record(&stage.0, kept)?;
-    move_new(&stage.0, &move_journal(p, path))
+    Ok(stage)
 }
 /// Drop the note of a move, its files being surely in the folder. At once,
 /// so half a note is never left.
@@ -47,13 +114,176 @@ pub(super) fn forget_move(p: &AppPaths, path: &Path) -> Result<()> {
     let _ = remove_staged_tree(&aside);
     Ok(())
 }
+/// Whether the backup `kept` is as complete as when it was noted.
+fn whole(p: &AppPaths, path: &Path, kept: &Path) -> bool {
+    let noted = fs::read_to_string(move_journal(p, path).join(SIZE));
+    space::sizes(kept, &p.vault_dir)
+        .is_ok_and(|now| noted.is_ok_and(|size| size == now.plain.to_string()))
+}
+
+// While its backup is checked, the original waits in the hidden folder next
+// to its own, an empty closed folder being in its place: nothing can be saved
+// into it any more, so what's compared is exactly what's then deleted.
+/// The original, being compared with its backup.
+const CHECKING: &str = "checking";
+/// The original, found the same as its backup: what's left of it can go.
+const CHECKED: &str = "checked";
+
+/// Take the original of `path` out of everyone's reach, in one step. None
+/// when nothing is in the folder.
+pub(super) fn set_aside(path: &Path) -> Result<Option<PathBuf>> {
+    if !has_entries(path)? {
+        return Ok(None);
+    }
+    let holder = backup(path);
+    if holder.try_exists().map_err(err)? {
+        let m = fs::symlink_metadata(&holder).map_err(err)?;
+        if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 {
+            return Err(format!("Unsafe backup directory: {}", holder.display()));
+        }
+    } else {
+        mkdir(&holder)?;
+    }
+    let aside = holder.join(CHECKING);
+    if fs::symlink_metadata(&aside).is_ok() {
+        // Only ever an empty one: `put_back` has been here first.
+        guard(&aside, false)?;
+        fs::remove_dir(&aside).map_err(err)?;
+    }
+    mkdir(&aside)?;
+    guard(&aside, true)?;
+    sync::exchange(path, &aside)?;
+    sync_dir(&holder)?;
+    sync_dir(path.parent().ok_or("Invalid folder")?)?;
+    Ok(Some(aside))
+}
+/// Delete the original set `aside`, found the same as its backup. Its new
+/// name says so first: stopped half way, the rest of it needs no comparing.
+pub(super) fn delete_checked(path: &Path, aside: &Path) -> Result<()> {
+    let checked = backup(path).join(CHECKED);
+    move_new(aside, &checked)?;
+    sync_dir(&backup(path))?;
+    remove_staged_tree(&checked).map_err(err)?;
+    drop_holder(path)
+}
+/// The hidden folder goes once nothing is in it.
+fn drop_holder(path: &Path) -> Result<()> {
+    let _ = fs::remove_dir(backup(path));
+    sync_dir(path.parent().ok_or("Invalid folder")?)
+}
+/// Open an empty folder that stands in for another. Closed, or stopped in
+/// the middle of [`sync::exchange`], its owner can't look in it.
+pub(super) fn reopen(path: &Path) -> Result<()> {
+    let shut = fs::symlink_metadata(path).is_ok_and(|m| m.mode() & 0o500 != 0o500);
+    if shut {
+        guard(path, false)?;
+    }
+    Ok(())
+}
+/// Put an original that was set aside back in its place.
+pub(super) fn put_back(path: &Path) -> Result<()> {
+    put_back_from(path, &backup(path).join(CHECKING))
+}
+fn put_back_from(path: &Path, aside: &Path) -> Result<()> {
+    if fs::symlink_metadata(aside).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+        return Ok(());
+    }
+    // Stopped before it took the folder's place: it's only the empty one.
+    reopen(aside)?;
+    if has_entries(aside)? {
+        if fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+            move_new(aside, path)?;
+            return drop_holder(path);
+        }
+        reopen(path)?;
+        if has_entries(path)? {
+            return Err(format!(
+                "Files appeared in {} while its own were set aside in {}. Move one of them somewhere else, then try again.",
+                path.display(),
+                aside.display()
+            ));
+        }
+        sync::exchange(path, aside)?;
+        sync_dir(&backup(path))?;
+    }
+    fs::remove_dir(aside).map_err(err)?;
+    drop_holder(path)
+}
+/// Before a folder is encrypted: whatever an interrupted move left of its
+/// original is back in it, or gone if its backup was found the same.
+pub(in crate::vault) fn tidy_move(p: &AppPaths, path: &Path) -> Result<()> {
+    if fs::symlink_metadata(move_journal(p, path)).is_err() {
+        return Ok(());
+    }
+    put_back(path)?;
+    let checked = backup(path).join(CHECKED);
+    if checked.try_exists().map_err(err)? {
+        let kept = pending_backup(p, path)?;
+        if kept.is_some_and(|kept| whole(p, path, &kept)) {
+            nothing_mounted_in(&checked)?;
+            remove_staged_tree(&checked).map_err(err)?;
+            drop_holder(path)?;
+        } else {
+            // The backup lost something since: this may be all that's left.
+            put_back_from(path, &checked)?;
+        }
+    }
+    if closed(path) {
+        guard(path, false)?;
+    }
+    Ok(())
+}
+/// The folders of every noted move that can be used where they are.
+fn noted(p: &AppPaths) -> Vec<PathBuf> {
+    let notes = fs::read_dir(&p.vault_dir).into_iter().flatten().flatten();
+    notes
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".move-"))
+        .filter_map(|e| fs::read(e.path().join(PATH)).ok())
+        .map(|path| PathBuf::from(std::ffi::OsStr::from_bytes(&path)))
+        .filter(|path| validate(p, path, false).is_ok())
+        .collect()
+}
+/// Originals still aside after Sauron was stopped go back in their folders,
+/// so nobody finds theirs empty.
+pub(super) fn put_back_stopped(p: &AppPaths) {
+    let stopped = || {
+        let mut folders = noted(p);
+        folders.retain(|path| backup(path).join(CHECKING).exists());
+        folders
+    };
+    if stopped().is_empty() {
+        return;
+    }
+    // Aside on purpose while a folder is being encrypted, here or elsewhere.
+    let Some(_lock) = operation_lock_now(p) else {
+        return;
+    };
+    for path in stopped() {
+        let _ = put_back(&path);
+    }
+}
+/// Before the notes go with the whole vault: every folder has back what was
+/// aside, and is open.
+pub(in crate::vault) fn undo_moves(p: &AppPaths) -> Result<()> {
+    for path in noted(p) {
+        // Encrypted since: it's one of the vault's.
+        if store(p, &path).exists() {
+            continue;
+        }
+        put_back(&path)?;
+        put_back_from(&path, &backup(&path).join(CHECKED))?;
+        if closed(&path) {
+            guard(&path, false)?;
+        }
+    }
+    Ok(())
+}
+
 /// The encrypted copies of `path` that interrupted imports left half made.
 /// None unless its backup is as complete as when it was noted: one of them
 /// could have the only copy of a file.
 pub(in crate::vault) fn leftover_copies(p: &AppPaths, path: &Path, kept: &Path) -> Vec<PathBuf> {
-    let noted = fs::read_to_string(move_journal(p, path).join(SIZE));
-    let whole = space::sizes(kept, &p.vault_dir)
-        .is_ok_and(|now| noted.is_ok_and(|size| size == now.plain.to_string()));
+    let whole = whole(p, path, kept);
     let stages = fs::read_dir(&p.vault_dir).into_iter().flatten().flatten();
     stages
         .filter(|e| whole && e.file_name().to_string_lossy().starts_with(".import-"))
@@ -160,13 +390,18 @@ pub fn unfinished_moves(p: &AppPaths, known: &[PathBuf]) -> Vec<Unfinished> {
 }
 /// An interrupted move must use the original verified copy, including when
 /// the source was partly emptied or the user retries on another workstation.
+/// None too when that copy can't be reached but the folder has everything.
 pub(in crate::vault) fn pending_backup(p: &AppPaths, path: &Path) -> Result<Option<PathBuf>> {
     let journal = move_journal(p, path);
     match fs::symlink_metadata(&journal) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(err(e)),
         Ok(m) if m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0 => {
-            backup::recorded(p, &journal).map(Some).ok_or_else(|| {
+            let kept = backup::recorded(p, &journal);
+            if kept.is_none() && untouched(p, path) && has_entries(path).unwrap_or(false) {
+                return Ok(None);
+            }
+            kept.map(Some).ok_or_else(|| {
                 match unfinished(p, &journal, Some(path.to_path_buf())) {
                     Some(left) => left.says(),
                     None => format!(

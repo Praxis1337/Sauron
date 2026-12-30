@@ -1,6 +1,6 @@
 //! `[[Links]]` between notes: finding them, following them, rewriting them
 //! on a rename, backlinks, the graph and the quick switcher.
-use super::{find_note, Note, VAULT_FOLDER};
+use super::{find_note, notes::same_name, Note, VAULT_FOLDER};
 use std::path::Path;
 
 /// One quick-switcher result: a note, or a heading inside one.
@@ -130,8 +130,14 @@ pub fn rename_links(text: &str, old: &str, new: &str) -> String {
         out.push_str("[[");
         // Keep a `#heading` or `^block` after the name.
         let anchor_at = target.find(['#', '^']).unwrap_or(target.len());
-        if target[..anchor_at].trim().eq_ignore_ascii_case(old) {
+        let name = target[..anchor_at].trim();
+        let (name, md) = match name.strip_suffix(".md") {
+            Some(name) => (name, ".md"),
+            None => (name, ""),
+        };
+        if same_name(name, old) {
             out.push_str(new);
+            out.push_str(md);
             out.push_str(&target[anchor_at..]);
         } else {
             out.push_str(target);
@@ -174,7 +180,7 @@ pub fn rename_folder_links(text: &str, old_folder: &str, new_folder: &str) -> St
         let base = target[..anchor_at].trim();
         if base.len() > prefix_len
             && base.is_char_boundary(prefix_len)
-            && base[..prefix_len].eq_ignore_ascii_case(old_folder)
+            && same_name(&base[..prefix_len], old_folder)
             && base[prefix_len..].starts_with('/')
         {
             out.push_str(new_folder);
@@ -202,7 +208,7 @@ pub fn backlink_notes(notes: &[Note], target: &str) -> Vec<usize> {
         // looked up among every note.
         let named = |l: &str| {
             let l = l.trim().trim_end_matches(".md");
-            l.eq_ignore_ascii_case(&path) || l.eq_ignore_ascii_case(name)
+            same_name(l, &path) || same_name(l, name)
         };
         return notes
             .iter()
@@ -220,13 +226,11 @@ pub fn backlink_notes(notes: &[Note], target: &str) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter(|(_, n)| {
-            !n.path().eq_ignore_ascii_case(target)
-                && !n.name.eq_ignore_ascii_case(target)
+            !same_name(&n.path(), target)
+                && !same_name(&n.name, target)
                 && links(&n.text).iter().any(|l| {
-                    l.eq_ignore_ascii_case(target)
-                        || l.rsplit('/')
-                            .next()
-                            .is_some_and(|b| b.eq_ignore_ascii_case(target))
+                    same_name(l, target)
+                        || l.rsplit('/').next().is_some_and(|b| same_name(b, target))
                 })
         })
         .map(|(idx, _)| idx)

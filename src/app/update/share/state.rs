@@ -109,10 +109,16 @@ pub(in crate::app) struct ShareState {
     pub transfers: Vec<ShareTransfer>,
     pub choosing: bool,
     pub banner: Option<(String, bool)>,
+    /// The banner that says a send waits for the other post, and which send.
+    pub(super) waiting_banner: Option<(u64, String)>,
     /// Odd IDs (1, 3, 5, ...) for instant optimistic outgoing transfer rows.
     pub(super) next_send_id: u64,
     /// Outgoing transfer specs retained until done/cleared for 1-click Retry / Resume.
     pub(in crate::app) retry_specs: HashMap<u64, (PeerInfo, SendPayload)>,
+    /// Where each offer taken goes, whatever is chosen meanwhile.
+    pub(in crate::app) receiving_into: HashMap<u64, PathBuf>,
+    /// What names an interrupted try of an offer.
+    pub(super) resume_ids: HashMap<u64, [u8; 16]>,
     /// Outgoing transfers that made byte progress before failing (eligible for Resume label).
     pub(super) had_progress: HashSet<u64>,
     /// Incoming offer waiting for the user to unlock their Vault before accepting.
@@ -163,8 +169,11 @@ impl ShareState {
             transfers: Vec::new(),
             choosing: false,
             banner: None,
+            waiting_banner: None,
             next_send_id: 1,
             retry_specs: HashMap::new(),
+            receiving_into: HashMap::new(),
+            resume_ids: HashMap::new(),
             had_progress: HashSet::new(),
             pending_vault_accept: None,
             last_done: None,
@@ -187,6 +196,7 @@ impl ShareState {
     /// Takes an offer. Its row moves on once the service was told, unless the
     /// offer ended meanwhile (while the Vault was being unlocked, say).
     pub(super) fn accept_offer(&mut self, id: u64, save_dir: PathBuf, require_gocryptfs: bool) {
+        self.receiving_into.insert(id, save_dir.clone());
         let told = self.send_cmd(ShareCmd::Accept {
             id,
             save_dir,
@@ -195,6 +205,64 @@ impl ShareState {
         let offer = self.transfers.iter_mut().find(|t| t.id == id);
         if let Some(t) = offer.filter(|t| told && t.state == TransferState::PendingAccept) {
             t.state = TransferState::Connecting;
+        }
+    }
+
+    /// Whether `save_dir` has room for offer `id`, `spare` bytes over: less
+    /// what's here of it already, and what others arriving there still need.
+    /// The free bytes when it hasn't.
+    pub(super) fn room_for(&self, id: u64, save_dir: &Path, spare: u64) -> Result<(), u64> {
+        let Some(free) = sauron::share::transfer::free_space_bytes(save_dir) else {
+            return Ok(());
+        };
+        let arriving = |t: &ShareTransfer| {
+            let into = self.receiving_into.get(&t.id);
+            !t.is_text
+                && into.is_some_and(|d| d == save_dir)
+                && matches!(
+                    t.state,
+                    TransferState::Connecting | TransferState::Active { .. }
+                )
+        };
+        // What an interrupted one left here: counted until it says itself.
+        // Of the same files sent twice, only the first goes on from it.
+        let here = |id: u64| {
+            let resumed = self.resume_ids.get(&id);
+            let first = |t: &ShareTransfer| t.id < id && self.resume_ids.get(&t.id) == resumed;
+            let taken = self.transfers.iter().any(|t| arriving(t) && first(t));
+            let resumed = resumed.filter(|_| !taken);
+            resumed.map_or(0, |rid| {
+                sauron::share::transfer::received_before(save_dir, rid)
+            })
+        };
+        let still = |t: &ShareTransfer| {
+            let done = match t.state {
+                TransferState::Active { done_bytes, .. } => done_bytes,
+                _ => 0,
+            };
+            t.total_bytes.saturating_sub(done.max(here(t.id)))
+        };
+        let others: u64 = self
+            .transfers
+            .iter()
+            .filter(|t| t.id != id && arriving(t))
+            .map(still)
+            .fold(0, u64::saturating_add);
+        let free = free.saturating_sub(others);
+        let had = here(id);
+        let total = self.transfers.iter().find(|t| t.id == id);
+        let needs = total.map_or(0, |t| t.total_bytes).saturating_sub(had);
+        if free < needs.saturating_add(spare) {
+            return Err(free);
+        }
+        Ok(())
+    }
+
+    /// Takes out of the composer what was just sent, and only that.
+    pub(super) fn clear_draft(&mut self, sent: &SendPayload) {
+        match sent {
+            SendPayload::Files(_) => self.staged.clear(),
+            SendPayload::Text(_) => self.set_text(String::new()),
         }
     }
 
@@ -219,6 +287,16 @@ impl ShareState {
                     )
                 })
             })
+    }
+
+    /// The incoming offer waiting longest, for the island: a new one waits
+    /// behind it, never takes its place under the pointer. One waiting for
+    /// the Vault is asked about in Sauron's window already.
+    pub fn first_offer(&self) -> Option<&ShareTransfer> {
+        self.transfers.iter().rev().find(|t| {
+            matches!(t.state, TransferState::PendingAccept)
+                && self.pending_vault_accept != Some(t.id)
+        })
     }
 
     /// Newest incoming offer waiting for Accept / Decline.
@@ -300,16 +378,6 @@ impl ShareState {
             || self.transfers.iter().any(|t| self.text_to_copy(t))
             || !self.text_input.trim().is_empty()
             || !self.add_host.trim().is_empty()
-    }
-
-    pub fn has_active_receive(&self) -> bool {
-        self.transfers.iter().any(|t| {
-            t.direction == TransferDirection::Receive
-                && matches!(
-                    t.state,
-                    TransferState::Connecting | TransferState::Active { .. }
-                )
-        })
     }
 
     /// True when an outgoing Share send is reading from any folder in `folders`

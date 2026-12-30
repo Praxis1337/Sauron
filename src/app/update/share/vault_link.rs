@@ -12,6 +12,14 @@ use std::{
     time::Instant,
 };
 
+/// Files are never saved through a link: the folder it leads to.
+pub(in crate::app) fn not_a_link(dir: PathBuf) -> PathBuf {
+    if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_symlink()) {
+        return std::fs::canonicalize(&dir).unwrap_or(dir);
+    }
+    dir
+}
+
 impl App {
     /// True when Sauron's Vault (`gocryptfs`) is set up and turned on, gating
     /// the Vault encryption setting for Cluster Share.
@@ -115,7 +123,19 @@ impl App {
                 ));
             }
             Ok(Some(path)) => {
-                let chosen = PathBuf::from(path);
+                let chosen = not_a_link(PathBuf::from(path));
+                use std::os::unix::fs::MetadataExt;
+                let foreign = |m: std::fs::Metadata| m.uid() != unsafe { libc::geteuid() };
+                if std::fs::symlink_metadata(&chosen).is_ok_and(foreign) {
+                    self.share.banner = Some((
+                        format!(
+                            "{} belongs to another account. Choose a folder of your own.",
+                            chosen.display()
+                        ),
+                        true,
+                    ));
+                    return;
+                }
                 let inside_vault = self.vault_mount_for(&chosen).is_some();
                 self.c.share_save_dir = Some(chosen);
                 self.share.pending_vault_accept = None;

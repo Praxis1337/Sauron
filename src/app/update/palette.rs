@@ -315,8 +315,8 @@ impl App {
                         .any(|f| !self.focus.folded_folders.contains(f))
             }
             Command::UnfoldAll => !self.focus.folded_folders.is_empty(),
-            Command::FocusReset => self.focus.timer.running || self.focus.timer.elapsed > 0.,
-            Command::UnlockVault => self.has_encrypted_folders() && !self.busy,
+            Command::FocusReset => self.focus.timer.under_way() || self.focus.timer.finished,
+            Command::UnlockVault => self.count != Ok(0) && !self.busy,
             Command::ClearPassGrace => self.pass_grace_remaining().is_some(),
             Command::EyeBreak => !self.eyes.popup_open,
             Command::SidebarCompact => crate::app::NEW_SIDEBAR && self.roomy(),

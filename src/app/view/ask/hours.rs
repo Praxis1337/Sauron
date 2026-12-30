@@ -4,7 +4,7 @@ use super::super::logtime::week_days;
 use super::{App, AskMsg, Msg, Step};
 use super::{Choice, DayRow, End, Light, Line, Part, Question, Sign};
 use crate::app::{
-    attendo::{Command, Status},
+    attendo::{Command, Day, Report, Status, TodayRow},
     desktop_clock::Change,
 };
 use chrono::{Duration, NaiveDate};
@@ -220,7 +220,8 @@ impl App {
         let select = |previous, index| Msg::LogTimeHistory { previous, index };
         if let Some(i) = index {
             let date = last - Duration::days(i64::from(i.min(6)));
-            let day = report.day(date);
+            let day = reported(report, date);
+            let day = day.as_ref();
             let time = day.and_then(|d| d.seconds).map(|s| format_hm(s, true));
             let (light, says) = match (day.and_then(|d| d.counted), time) {
                 (Some(true), Some(t)) => (Light::Green, format!("Attendo counted {t}.")),
@@ -280,7 +281,8 @@ impl App {
         };
         let rows = (0..7u8).map(|i| {
             let date = last - Duration::days(i64::from(i));
-            let day = report.day(date);
+            let day = reported(report, date);
+            let day = day.as_ref();
             DayRow {
                 name: date.format("%a, %b %-d").to_string(),
                 time: day
@@ -370,5 +372,24 @@ impl App {
         }
         q.link = Choice::new("Island settings", Msg::IslandSettings);
         q.yes("Done", Msg::Close)
+    }
+}
+
+/// What Attendo's report says of `date`. Its own day isn't among those before
+/// it, but may have a row of its own.
+fn reported(report: &Report, date: NaiveDate) -> Option<Day> {
+    if let Some(day) = report.day(date) {
+        return Some(day.clone());
+    }
+    match report.today_row {
+        TodayRow::Row { seconds, counted } if report.as_of == date => Some(Day {
+            date,
+            seconds,
+            counted,
+            sponsored: None,
+            can_count: None,
+            meals: None,
+        }),
+        _ => None,
     }
 }

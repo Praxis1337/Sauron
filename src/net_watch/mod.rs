@@ -344,6 +344,21 @@ fn listener(line: &str) -> Option<vnc_ports::Listener> {
     })
 }
 
+/// The connections a table shows, whatever they are.
+fn rows(table: &str) -> impl Iterator<Item = Ends> + '_ {
+    table.lines().skip(1).filter_map(|line| {
+        let mut f = line.split_whitespace().skip(1);
+        let (local_ip, local) = f.next().and_then(endpoint)?;
+        let (ip, remote) = f.next().and_then(endpoint)?;
+        (f.next()? != "0A").then_some(Ends {
+            local_ip,
+            local,
+            ip,
+            remote,
+        })
+    })
+}
+
 fn normalize_ip(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V4(v4) => IpAddr::V4(v4),
@@ -469,9 +484,18 @@ impl Naming<'_> {
             return None;
         }
         let Ends {
-            local, ip, remote, ..
+            local_ip,
+            local,
+            ip,
+            remote,
         } = ends;
-        Some(match (inbound(self.c, local), outbound(self.c, remote)) {
+        // This machine talking to itself: a port number says nothing there.
+        // Only what a tunnel can lead someone to keeps its name.
+        let own = ip.is_loopback() || ip == local_ip;
+        let inward = inbound(self.c, local)
+            .filter(|name| !own || matches!(*name, "VNC" | "SSH" | "Custom TCP"));
+        let outward = outbound(self.c, remote).filter(|_| !own);
+        Some(match (inward, outward) {
             (Some(name), _) => (name, false),
             (None, _) if self.held.contains_key(&ends) => (self.held[&ends], false),
             (None, _) if self.vnc.found.contains(&local) => ("VNC", false),
@@ -642,6 +666,11 @@ impl Watch {
         )
     }
 
+    /// Whether someone was connected to this machine at the last poll.
+    pub fn someone_connected(&self) -> bool {
+        self.seen.iter().any(|peer| !peer.outbound)
+    }
+
     /// The listening port the last poll found worth asking, if the settings
     /// want ports asked. Run it with the watch unlocked, then hand the
     /// answer to [`Watch::answered`].
@@ -726,6 +755,11 @@ impl Watch {
         let (current_sockets, current_ignored) = self.read_tables(&texts, &naming);
         let mut new_sockets: Vec<Peer> = current_sockets.difference(&self.seen).cloned().collect();
         self.closed = self.seen.difference(&current_sockets).cloned().collect();
+        if !self.closed.is_empty() {
+            // Ignored now, or no longer watched: not closed.
+            let open: BTreeSet<Ends> = texts.iter().flatten().flat_map(|t| rows(t)).collect();
+            self.closed.retain(|peer| !open.contains(&peer.ends()));
+        }
         let brief = self.take_ended(&naming, &current_sockets, &current_ignored);
         self.ignored = current_ignored
             .iter()

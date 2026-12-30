@@ -49,6 +49,10 @@ def date(value):
     return dt.date.fromisoformat(str(value)[:10])
 
 
+# A period is 7 counted days, over any number of calendar days.
+PERIOD_HOURS = 62 * 24
+
+
 def seconds(hours, maximum=168):
     if type(hours) not in (int, float) or not 0 <= hours <= maximum or not math.isfinite(hours):
         raise ValueError("invalid time")
@@ -150,7 +154,7 @@ def scripts(page, limit=4000):
         at = close + 9
 
 
-def summary(page, today):
+def summary(page, today, same_day=True):
     # Next.js may split the flight stream in the middle of a period.
     chunks = []
     for script in scripts(page):
@@ -170,7 +174,7 @@ def summary(page, today):
             start, end = date(item["weekStart"]), date(item["weekEnd"])
             if not start <= end or start > today or not isinstance(item["daily"], list):
                 continue
-            total = seconds(item["total"])
+            total = seconds(item["total"], PERIOD_HOURS)
             days = {}
             for row in item["daily"]:
                 if not isinstance(row, dict):
@@ -226,6 +230,9 @@ def summary(page, today):
             active, estimated = seconds(h + m / 60, 24), True
     except ValueError:
         active, estimated = days.get(today, {}).get("secs", -1), False
+    if not same_day:
+        # Asked for before midnight: today's hours may be yesterday's.
+        active, estimated = -1, False
     values = [start, end, total, goal, previous, active, int(estimated), len(counted)]
     row = days.get(today)
     today_row = ["-", "?"] if row is None else [str(row["secs"]), mark(flag(row, "counted"))]
@@ -547,7 +554,7 @@ def login(folder, mode):
                 return done("format:decode")
             # The computer's own date, as Sauron uses for Log time.
             today = dt.date.today()
-            return done(summary(html_text, today))
+            return done(summary(html_text, today, today == asked[0]))
         except ValueError as err:
             code = err.args[0] if err.args and err.args[0] in ("empty", "counted") else "parse"
             return done(f"format:{code}")
@@ -556,10 +563,13 @@ def login(folder, mode):
 
     load_failed = False
     visits = [0]
+    # The date when the page was asked for.
+    asked = [dt.date.today()]
 
     def loaded(_, event):
         nonlocal load_failed
         if event == WebKit2.LoadEvent.STARTED:
+            asked[0] = dt.date.today()
             load_failed = False
             feedback.set_text(prompt())
         uri = view.get_uri() or ""

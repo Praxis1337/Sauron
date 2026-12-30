@@ -2288,10 +2288,8 @@ impl App {
         }
         let note = fo.notes.get(fo.note);
         // After switching Edit, Read or Graph, the new view fades in.
-        let kb = k.faded(ease_out(since(
-            fo.mode_at,
-            crate::app::focus::NOTE_MODE_SECS,
-        )));
+        let come = since(fo.mode_at, crate::app::focus::NOTE_MODE_SECS);
+        let kb = k.faded(ease_out(come));
         let body: El<'_> = if fo.trash_open {
             self.notes_trash_view(kb)
         } else if fo.graph {
@@ -2317,7 +2315,10 @@ impl App {
             .align_y(alignment::Vertical::Center)
             .into()
         } else if fo.read {
-            self.note_read_view(kb, note.map(|n| n.text.as_str()).unwrap_or(""))
+            // Under a veil, not faded: in a new colour each frame, all of a
+            // long note's text would be laid out again.
+            let text = note.map(|n| n.text.as_str()).unwrap_or("");
+            super::veiled(self.note_read_view(k, text), k.card_inset, come)
         } else {
             crate::wheel::by_lines(
                 text_editor(&fo.editor)

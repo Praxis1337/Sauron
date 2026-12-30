@@ -137,7 +137,8 @@ pub fn start(job: Job, send: impl Fn(Event) + Send + Sync + 'static) -> oneshot:
                         send(Event::Paired(result));
                     }
                     Job::Secret { credential, salt } => {
-                        let result = within(secret(&credential, &salt, &send, &status)).await;
+                        let result =
+                            within(secret(&credential, &salt, false, &send, &status)).await;
                         send(Event::Secret(result));
                     }
                 }
@@ -169,9 +170,27 @@ async fn available() -> Result<(), String> {
     }
 }
 
-/// Show a QR code and wait for the phone to connect.
+/// The words beside a code, and once Sauron looks for the phone. Some phones
+/// need a second code to finish: its words say the first one worked.
+pub fn scan_words(second: bool) -> (&'static str, &'static str) {
+    if second {
+        (
+            "Almost done: your phone saved the passkey. Scan this new code to finish.",
+            "Almost done: looking for your phone nearby. Scan the new code if you haven’t.",
+        )
+    } else {
+        (
+            "Scan the code with your phone's camera.",
+            "Looking for your phone nearby…",
+        )
+    }
+}
+
+/// Show a QR code and wait for the phone to connect. `second`: it's the one
+/// that finishes a pairing.
 async fn connect(
     hint: QrCodeOperationHint,
+    second: bool,
     send: &std::sync::Arc<impl Fn(Event) + Send + Sync + 'static>,
     status: &(impl Fn(&str) + Clone + Send + 'static),
 ) -> Result<(PxpQrCodeDevice, HybridChannel), String> {
@@ -180,7 +199,8 @@ async fn connect(
         .map_err(|e| format!("Phone unlock couldn't start ({e:?})."))?;
     send(Event::Qr(device.qr_code.to_string()));
     send(Event::Stage(Stage::Qr));
-    status("Scan the code with your phone's camera.");
+    let (scan, near) = scan_words(second);
+    status(scan);
     let channel = device
         .channel(ChannelSettings::default())
         .await
@@ -194,9 +214,7 @@ async fn connect(
             // start advertising, so the QR code must stay visible until
             // `Connecting` confirms the phone was heard over Bluetooth.
             let (stage, words) = match update {
-                HybridUxUpdate::PxpUpdate(PxpUpdate::ProximityCheck) => {
-                    (Stage::Qr, "Looking for your phone nearby…")
-                }
+                HybridUxUpdate::PxpUpdate(PxpUpdate::ProximityCheck) => (Stage::Qr, near),
                 HybridUxUpdate::PxpUpdate(PxpUpdate::Connecting) => {
                     (Stage::Connecting, "Connecting to your phone…")
                 }
@@ -225,7 +243,8 @@ async fn pair(
     send: &std::sync::Arc<impl Fn(Event) + Send + Sync + 'static>,
     status: &(impl Fn(&str) + Clone + Send + 'static),
 ) -> Result<Paired, String> {
-    let (_device, mut channel) = connect(QrCodeOperationHint::MakeCredential, send, status).await?;
+    let (_device, mut channel) =
+        connect(QrCodeOperationHint::MakeCredential, false, send, status).await?;
     let mut challenge = [0u8; 32];
     random(&mut challenge)?;
     let mut user_id = [0u8; 16];
@@ -277,19 +296,28 @@ async fn pair(
     }
     // Some phones only turn the secret on when the passkey is made: ask for
     // it once more.
-    status("Almost done: scan the new code to finish.");
-    let secret = secret(&credential, salt, send, status).await?;
+    let secret = secret(&credential, salt, true, send, status)
+        .await
+        .map_err(|e| {
+            format!("{e} Delete the new Sauron passkey from your phone, then try again.")
+        })?;
     Ok(Paired { credential, secret })
 }
 
 async fn secret(
     credential: &[u8],
     salt: &[u8; 32],
+    second: bool,
     send: &std::sync::Arc<impl Fn(Event) + Send + Sync + 'static>,
     status: &(impl Fn(&str) + Clone + Send + 'static),
 ) -> Result<Zeroizing<[u8; 32]>, String> {
-    let (_device, mut channel) =
-        connect(QrCodeOperationHint::GetAssertionRequest, send, status).await?;
+    let (_device, mut channel) = connect(
+        QrCodeOperationHint::GetAssertionRequest,
+        second,
+        send,
+        status,
+    )
+    .await?;
     let mut challenge = [0u8; 32];
     random(&mut challenge)?;
     let request = GetAssertionRequest {

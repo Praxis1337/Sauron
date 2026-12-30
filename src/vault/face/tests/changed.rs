@@ -436,6 +436,12 @@ fn unlocking_moves_a_password_from_before_the_rename() {
     assert_eq!(check_now(&p, None), FaceCheckup::Fine);
     let value = keyring::read(vault(&p)).unwrap();
     assert_eq!(*value, value_for(&p, &[&face]).as_bytes());
+    // That folder is closed again, not left open to new files.
+    let folder = directories(&p).unwrap().remove(0);
+    let mode = |m| fs::set_permissions(&folder, PermissionsExt::from_mode(m)).unwrap();
+    let left = fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
+    mode(0o700);
+    assert_eq!(left, 0);
     done(p);
 }
 

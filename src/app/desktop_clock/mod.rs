@@ -95,6 +95,8 @@ pub(super) struct State {
     test: Option<Instant>,
     /// Why the clock couldn't start, until it's turned off and on.
     error: Option<String>,
+    /// Why it waits for the display to be able to have it (no monitor).
+    waiting: Option<String>,
     /// The island is on screen, as it last said.
     shown: bool,
     /// The Monitor alert the island is asking about (others wait in
@@ -187,6 +189,8 @@ pub enum Event {
     /// The island came on screen, or went (a full-screen app, the screen
     /// locked): while it's away Sauron's own windows stand in for it.
     Shown(bool),
+    /// The display can't have it for now, and why: it's back once it can.
+    Waiting(String),
     /// The Today card opened: Attendo's hours, if old, are brought up to
     /// date.
     TodayOpened,
@@ -355,6 +359,9 @@ impl App {
         if let Some(why) = &clock.error {
             return format!("unavailable: {why}");
         }
+        if let Some(why) = &clock.waiting {
+            return format!("waiting for the display: {why}");
+        }
         let why = self
             .island_away()
             .map_or(String::new(), |why| format!(": {why}"));
@@ -414,6 +421,7 @@ impl App {
         notify::restore_gnome_banners();
         self.desktop_clock.link = None;
         self.desktop_clock.shown = false;
+        self.desktop_clock.waiting = None;
         self.desktop_clock.generation = self.desktop_clock.generation.wrapping_add(1);
         self.desktop_clock.test = None;
         self.desktop_clock.moments.clear();
@@ -449,7 +457,12 @@ impl App {
             Event::Answer(id, button) => return self.island_answer(id, button),
             Event::Unheld(id) => self.island_unheld(id, Instant::now()),
             Event::Review => return self.bring_up(Tab::Monitor),
-            Event::Shown(shown) => self.desktop_clock.shown = shown,
+            Event::Shown(shown) => {
+                self.desktop_clock.shown = shown;
+                // Said again at once, after this, if it still waits.
+                self.desktop_clock.waiting = None;
+            }
+            Event::Waiting(why) => self.desktop_clock.waiting = Some(why),
             Event::TodayOpened => return self.attendo_card_opened(),
             Event::SignIn => return self.attendo_sign_in(),
             Event::CountDay => return self.attendo_count_day(),
@@ -510,6 +523,9 @@ impl App {
         if let Some(err) = &self.desktop_clock.error {
             return format!("Unavailable. {err}. Turn off and on to retry.");
         }
+        if let Some(why) = &self.desktop_clock.waiting {
+            return format!("Waiting for the display. {why}. It comes back by itself.");
+        }
         if self.c.desktop_clock.enabled && !self.clock_ready() {
             return "Waiting for an unlocked Log time session.".into();
         }
@@ -517,5 +533,7 @@ impl App {
     }
 }
 
+#[cfg(test)]
+mod on_a_pretend_display;
 #[cfg(test)]
 mod tests;

@@ -289,7 +289,7 @@ jobs:
             fi
             if [[ "$previous" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$previous^{commit}" 2>/dev/null \
               && [[ "$previous" != "$GITHUB_SHA" ]]; then
-              git log --no-merges --format='%s' "$previous..$GITHUB_SHA" | head -n 64 > "$cleaned"
+              git log --no-merges --max-count=64 --format='%s' "$previous..$GITHUB_SHA" > "$cleaned"
             else
               git log --no-merges --max-count=10 --format='%s' "$GITHUB_SHA" > "$cleaned"
             fi

@@ -238,4 +238,30 @@ mod tests {
         moves.go_all(&mut tray, &left, now, false);
         assert!(tray.list.is_empty());
     }
+
+    #[test]
+    fn the_unfolded_list_stays_unfolded_as_one_goes() {
+        let now = Instant::now();
+        let (mut tray, mut moves) = (Tray::default(), ListMoves::default());
+        for i in 0..8 {
+            tray.add(Notice::example("Chat", &i.to_string(), ""), now, true);
+        }
+        let mut fonts = paint::Fonts::new();
+        let none = Privacy::default();
+        let mut shown = |tray: &Tray, moves: &ListMoves, at| {
+            let laid = laid_list(&mut fonts, tray, moves, None, 0., &none, at).1;
+            laid.groups[0].notes.len()
+        };
+        assert_eq!(shown(&tray, &moves, now), 4);
+        // Show more, as serve does it; then the x on the newest.
+        let group = tray.groups()[0].app.clone();
+        tray.toggle_group(&group);
+        assert_eq!(shown(&tray, &moves, now), 8);
+        let key = tray.list[0].key();
+        moves.go(&mut tray, key, now, true);
+        assert_eq!(shown(&tray, &moves, now + GO / 2), 8, "sliding off");
+        moves.settle(&mut tray, now + GO);
+        assert_eq!(tray.list.len(), 7);
+        assert_eq!(shown(&tray, &moves, now + GO), 7, "the rest stay on show");
+    }
 }

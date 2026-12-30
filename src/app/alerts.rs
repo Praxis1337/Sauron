@@ -32,8 +32,12 @@ impl App {
     pub(super) fn already_reported(&mut self, words: &str) -> bool {
         let Some(place) = words
             .split_once(" from ")
-            .map(|(_, rest)| rest.split([',', ' ']).next().unwrap_or("").to_owned())
-            .filter(|p| !p.is_empty())
+            .map(|(who, rest)| {
+                let who = who.split(' ').next().unwrap_or("");
+                (who, rest.split([',', ' ']).next().unwrap_or(""))
+            })
+            .filter(|(_, place)| !place.is_empty())
+            .map(|(who, place)| format!("{who} from {place}"))
         else {
             return false;
         };
@@ -212,6 +216,16 @@ impl App {
                 Err(m) => m,
             }
         };
+        // It failed a while ago, and nothing waits in Sauron's own window.
+        if self.modal.is_none()
+            && self.pending.is_empty()
+            && self
+                .alert_window_retry
+                .is_some_and(|at| at <= Instant::now())
+        {
+            self.alert_window_retry = None;
+            self.alert_window_failed = false;
+        }
         let busy = if self.alert_window_failed {
             self.modal.is_some()
         } else {
@@ -244,7 +258,12 @@ impl App {
         }
         if self.alert_window_failed {
             self.open(m);
-            return Task::none();
+            // Closed to the background, it would be seen by no one.
+            return if self.hidden {
+                super::show_window()
+            } else {
+                Task::none()
+            };
         }
         let Some(told) = self.alert_told(&m) else {
             return Task::none();

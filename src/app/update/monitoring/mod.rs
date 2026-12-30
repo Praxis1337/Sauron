@@ -37,6 +37,26 @@ const CLOCK_FMT: &str = "%H:%M";
 const VAULT_READ_TICKS: u32 = 2;
 const VAULT_READ_TICKS_HIDDEN: u32 = 10;
 
+/// After an alert window failed, alerts stay in Sauron's own for this long.
+const ALERT_WINDOW_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl App {
+    /// Whether what an area watches for, seen or not, is still going on:
+    /// someone connected, or a program that can share the screen.
+    pub(in crate::app) fn still_there(&self, area: usize) -> bool {
+        match area {
+            0 => {
+                self.sessions
+                    .iter()
+                    .any(|id| ignored_remote_label(&self.c, id).is_none())
+                    || (self.tcp_enabled() && self.someone_connected)
+            }
+            1 => !self.sharers.is_empty(),
+            _ => false,
+        }
+    }
+}
+
 impl App {
     pub(super) fn handle_monitoring(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
@@ -294,11 +314,11 @@ impl App {
                     return Task::none();
                 }
                 self.last_check = Some(Instant::now());
-                let now = self
-                    .watch
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .unavailable;
+                let (now, connected) = {
+                    let watch = self.watch.lock().unwrap_or_else(|e| e.into_inner());
+                    (watch.unavailable, watch.someone_connected())
+                };
+                self.someone_connected = connected;
                 for (i, family) in ["IPv4", "IPv6"].iter().enumerate() {
                     if previous[i] != now[i] {
                         let state = if now[i] { "unavailable" } else { "restored" };
@@ -307,6 +327,7 @@ impl App {
                     }
                 }
                 let mut windows = Vec::new();
+                self.log_waits();
                 // Counted, and written once an hour (see `ignored`).
                 for (_, reason) in ignored {
                     self.ignored.count(&reason, &self.audit);
@@ -347,6 +368,7 @@ impl App {
                         windows.push(self.raise(threat));
                     }
                 }
+                self.log_together();
                 return Task::batch(windows);
             }
             Msg::Simulate => {
@@ -631,6 +653,7 @@ impl App {
                         // No separate window here (for example no display
                         // access): show this and later alerts inside Sauron.
                         self.alert_window_failed = true;
+                        self.alert_window_retry = Some(Instant::now() + ALERT_WINDOW_RETRY);
                         self.log("alert_window_failed", &error);
                         for m in held.into_iter().rev() {
                             self.pending.push_front(m);

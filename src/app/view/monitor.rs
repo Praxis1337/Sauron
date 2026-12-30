@@ -114,6 +114,13 @@ impl App {
             };
             return (what.into(), Light::Amber);
         }
+        if self.still_there(area) {
+            let what = match area {
+                0 => "Someone is connected",
+                _ => "A sharing program is running",
+            };
+            return (what.into(), Light::Amber);
+        }
         if self.limited_area(area) {
             return ("Some checks can’t run".into(), Light::Amber);
         }
@@ -136,6 +143,28 @@ impl App {
         let alert = self.review[area] > 0;
         let color = if alert { k.accent } else { tone(k, light) };
         (words, color, alert, self.area_on(area))
+    }
+
+    /// Seen already, and still so: its area, and how to say it.
+    pub(in crate::app::view) fn still_going_on(
+        &self,
+    ) -> Option<(usize, &'static str, &'static str)> {
+        let on = |area| self.area_on(area) && self.still_there(area);
+        if on(0) {
+            Some((
+                0,
+                "Someone is still connected",
+                "It shows here until they leave.",
+            ))
+        } else if on(1) {
+            Some((
+                1,
+                "A sharing program is still running",
+                "It shows here until it stops.",
+            ))
+        } else {
+            None
+        }
     }
 
     /// How the post is now: the first of these that's so.
@@ -189,6 +218,12 @@ impl App {
             return Standing {
                 action: Some((Btn::Push, "See more", Msg::Status(Some(2)))),
                 ..say(sign, Light::Amber, title, "A program is using it now.")
+            };
+        }
+        if let Some((area, title, line)) = self.still_going_on() {
+            return Standing {
+                action: Some((Btn::Push, "See more", Msg::Status(Some(area)))),
+                ..say(Sign::Stop, Light::Amber, title, line)
             };
         }
         if self.limited_coverage() {
@@ -356,6 +391,8 @@ impl App {
             .any(|d| vault::managed(&self.p, d));
         let files = if let Some(open) = self.vault_open_label() {
             (open, Light::Amber)
+        } else if let Some(plain) = self.vault_plain_label() {
+            (plain, Light::Amber)
         } else if managed {
             ("All locked".to_owned(), Light::Green)
         } else {

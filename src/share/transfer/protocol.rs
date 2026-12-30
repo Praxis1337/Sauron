@@ -5,6 +5,12 @@ use crate::share::crypto::{is_unsafe_display_char, sanitize_peer_text, MAX_FRAME
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs::File, path::PathBuf, sync::Arc};
 
+/// How many folders may come only as empty ones, those over them counted
+/// too: nothing the person was shown says how many there are.
+pub(crate) const MAX_EMPTY_FOLDERS: usize = 10_000;
+/// How many folders the files of one transfer may be in.
+pub(crate) const MAX_FOLDERS: usize = 100_000;
+
 pub(super) const FRAME_OFFER: u8 = 0x01;
 pub(super) const FRAME_ACCEPT: u8 = 0x02;
 pub(super) const FRAME_REJECT: u8 = 0x03;
@@ -14,6 +20,13 @@ pub(super) const FRAME_DONE: u8 = 0x06;
 pub(super) const FRAME_ACK: u8 = 0x07;
 pub(super) const FRAME_CANCEL: u8 = 0x08;
 pub(super) const FRAME_TEXT_BODY: u8 = 0x09;
+/// A folder with nothing in it, after all the files. Only to a post whose
+/// Accept ends with [`TAKES_FOLDERS`]: older ones end the transfer at it.
+pub(super) const FRAME_FOLDER: u8 = 0x0A;
+
+/// Ends an Accept, after what's already there of the files; older posts
+/// don't read that far.
+const TAKES_FOLDERS: &[u8] = b"+folders";
 
 const OFFER_FLAG_FILE: u8 = 0;
 const OFFER_FLAG_DIR: u8 = 1;
@@ -233,6 +246,34 @@ pub(super) fn encode_resume_entries(entries: &[(String, u64, [u8; 32])]) -> Vec<
     out
 }
 
+/// The Accept payload: what's already here, and that empty folders are taken.
+pub(super) fn encode_accept(entries: &[(String, u64, [u8; 32])]) -> Vec<u8> {
+    let mut out = encode_resume_entries(entries);
+    if out.is_empty() {
+        out.extend_from_slice(&0u32.to_be_bytes());
+    }
+    out.extend_from_slice(TAKES_FOLDERS);
+    out
+}
+
+pub(super) fn takes_folders(accept: &[u8]) -> bool {
+    accept.ends_with(TAKES_FOLDERS)
+}
+
+pub(super) fn encode_folder(rel_path: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rel_path.len() + 2);
+    put_str(&mut out, rel_path);
+    out
+}
+
+pub(super) fn decode_folder(mut data: &[u8]) -> Result<String, String> {
+    let rel_path = take_str(&mut data, MAX_PATH_BYTES)?;
+    if !data.is_empty() {
+        return Err("Malformed folder in transfer.".into());
+    }
+    Ok(rel_path)
+}
+
 pub(super) fn decode_resume_entries(mut data: &[u8]) -> HashMap<String, (u64, [u8; 32])> {
     let mut map = HashMap::new();
     if data.len() < 4 {
@@ -278,6 +319,12 @@ fn take_str(data: &mut &[u8], max_len: usize) -> Result<String, String> {
         .to_owned();
     *data = &data[len..];
     Ok(s)
+}
+
+pub(super) fn manifest_update_folder(hasher: &mut Sha256, rel_path: &str) {
+    hasher.update(b"D");
+    hasher.update((rel_path.len() as u32).to_be_bytes());
+    hasher.update(rel_path.as_bytes());
 }
 
 pub(super) fn manifest_update_header(hasher: &mut Sha256, rel_path: &str, size: u64) {

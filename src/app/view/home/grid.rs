@@ -557,8 +557,8 @@ impl App {
         let _ = g;
         mouse_area(layers)
             .on_press(Msg::HomePress(w))
-            .on_enter(Msg::HomeHover(Some(w)))
-            .on_exit(Msg::HomeHover(None))
+            .on_enter(Msg::HomeHover(w, true))
+            .on_exit(Msg::HomeHover(w, false))
             .interaction(if drag.is_some() {
                 mouse::Interaction::Grabbing
             } else if editing {

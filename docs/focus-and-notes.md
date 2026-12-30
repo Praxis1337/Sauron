@@ -11,11 +11,14 @@ A timer, a task board and notes, all kept as plain Markdown files, so an Obsidia
 - They are in one folder: `<vault>/Sauron/` when an Obsidian vault is connected, else Sauron's own `focus/` data folder. Sauron never writes outside it.
 - Tasks live in one `Tasks.md`. Every other `.md` file is a note. The header of [`src/focus/mod.rs`](../src/focus/mod.rs) describes the format. What Sauron doesn't use in `Tasks.md` is kept as it was.
 - A deleted note goes to the folder's `.trash`, where Obsidian keeps its own, and can be restored. Deleting takes two presses, and the second only counts half a second after the first, so a double-click never deletes anything.
+- A new task without a title takes the first line of its description, or its first subtask, as one. Only a card with nothing in it goes when you leave it.
+- A name being typed for a note or a folder is taken by going on to anything else, as with Enter. Esc drops it.
+- A task unticked under **Done** in another app goes back to **To Do**.
 
 ## 2. When edits are saved
 
 - 700 ms after the last edit, and at least every 5 seconds while typing goes on.
-- Before Sauron quits or restarts for an update (`focus_flush_now`).
+- Before Sauron quits or restarts for an update (`focus_flush_now`). When that save fails, **Turn off** and **Update** say why instead of going on; a second press goes on without it, except on Dev, whose updates wait until it's saved.
 - When the session ends first, by a hook that runs on its own thread as Sauron is stopped from outside ([`unsaved.rs`](../src/app/update/focus/unsaved.rs)). Once it has run, the window saves nothing more.
 
 ## 3. Files changed in another app

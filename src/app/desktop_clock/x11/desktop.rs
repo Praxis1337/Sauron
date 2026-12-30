@@ -1,7 +1,7 @@
 //! The display the island lives on: the X11 connection, the primary
 //! monitor and its top bar, where the pill sits on it, GNOME's clock as it
 //! shows it there, and the screen behind the cards, frosted.
-use super::{permanent, pointer::Rect, Result};
+use super::{permanent, pointer::Rect, waiting, Result};
 use crate::app::desktop_clock::{
     behind::{Behind, Frosting},
     dconf::{Changed, UNHEARD_LOOK},
@@ -41,6 +41,7 @@ pub(super) struct Desktop {
     pub(super) active: Atom,
     pub(super) state: Atom,
     fullscreen: Atom,
+    film: Film,
     pub(super) area: Atom,
     pub(super) visual: u32,
     pub(super) map: Colormap,
@@ -90,7 +91,7 @@ fn primary(c: &RustConnection, root: Window) -> Result<Rect> {
         .iter()
         .find(|m| m.primary)
         .or_else(|| monitors.first())
-        .ok_or("No monitor")?;
+        .ok_or_else(|| waiting("No monitor"))?;
     Ok((
         i32::from(m.x),
         i32::from(m.y),
@@ -144,6 +145,31 @@ fn text_scale(dpi: Option<&str>) -> f32 {
 /// The island needs an X11 session.
 pub(in crate::app) use sauron::desktop::on_wayland;
 
+/// The names `Desktop::film` looks windows up by.
+pub(super) struct Film {
+    stack: Atom,
+    desktop: Atom,
+    on_desktop: Atom,
+    hidden: Atom,
+    maximised: [Atom; 2],
+}
+impl Film {
+    fn ask(c: &RustConnection) -> Result<Self> {
+        let atom = |name: &str| -> Result<Atom> {
+            Ok(c.intern_atom(false, name.as_bytes())?.reply()?.atom)
+        };
+        Ok(Self {
+            stack: atom("_NET_CLIENT_LIST_STACKING")?,
+            desktop: atom("_NET_CURRENT_DESKTOP")?,
+            on_desktop: atom("_NET_WM_DESKTOP")?,
+            hidden: atom("_NET_WM_STATE_HIDDEN")?,
+            maximised: [
+                atom("_NET_WM_STATE_MAXIMIZED_VERT")?,
+                atom("_NET_WM_STATE_MAXIMIZED_HORZ")?,
+            ],
+        })
+    }
+}
 impl Desktop {
     pub(super) fn open() -> Result<Self> {
         if on_wayland() {
@@ -207,7 +233,7 @@ impl Desktop {
         let (x, y, w, h) = primary(&c, root)?;
         let (min_w, min_h) = min_display();
         if w < min_w || h < min_h {
-            return Err(permanent(format!(
+            return Err(waiting(format!(
                 "Desktop clock needs a display at least {min_w} × {min_h}"
             )));
         }
@@ -223,8 +249,10 @@ impl Desktop {
             .intern_atom(false, b"_NET_WM_STATE_FULLSCREEN")?
             .reply()?
             .atom;
+        let film = Film::ask(&c)?;
         Ok(Self {
             compositor: atom,
+            film,
             active,
             state,
             fullscreen,
@@ -244,11 +272,14 @@ impl Desktop {
             scale,
         })
     }
-    /// The active window, if it's fullscreen on the island's monitor.
+    /// Whether a fullscreen window fills the island's monitor: the active
+    /// one, or a film left playing there.
     /// `heard` is the one whose leaving fullscreen is listened for (its
     /// `_NET_WM_STATE`), so the island is back over the bar at once.
     pub(super) fn fullscreen(&self, heard: &mut Option<Window>) -> bool {
-        let found = self.active_window().filter(|id| self.is_fullscreen(*id));
+        let on_top = |id: &Window| self.is_fullscreen(*id) && self.on_monitor(*id);
+        let found = self.active_window().filter(on_top);
+        let found = found.or_else(|| self.film());
         if found != *heard {
             // A window's other changes would wake the island for nothing:
             // only a fullscreen one is listened to. Either may be gone.
@@ -266,6 +297,33 @@ impl Desktop {
         }
         // Asked again: it may have left before it was listened to.
         found.is_some_and(|id| self.is_fullscreen(id) && self.on_monitor(id))
+    }
+    /// A full-screen window filling the island's monitor though another has
+    /// the focus: GNOME keeps its bar hidden for it, unless a maximised
+    /// window of that monitor is over it.
+    fn film(&self) -> Option<Window> {
+        let numbers = |id: Window, prop: Atom| -> Vec<u32> {
+            let asked = self.c.get_property(false, id, prop, AtomEnum::ANY, 0, 1024);
+            let reply = asked.ok().and_then(|asked| asked.reply().ok());
+            let value = reply.and_then(|r| r.value32().map(Iterator::collect));
+            value.unwrap_or_default()
+        };
+        let now = numbers(self.root, self.film.desktop).first().copied();
+        for id in numbers(self.root, self.film.stack).into_iter().rev() {
+            let state = numbers(id, self.state);
+            let filling = state.contains(&self.fullscreen);
+            let maximised = self.film.maximised.iter().all(|a| state.contains(a));
+            if state.contains(&self.film.hidden) || !(filling || maximised) {
+                continue;
+            }
+            // On every workspace, or on the one shown.
+            let on = numbers(id, self.film.on_desktop).first().copied();
+            if on.is_some_and(|d| d != u32::MAX && Some(d) != now) || !self.on_monitor(id) {
+                continue;
+            }
+            return filling.then_some(id);
+        }
+        None
     }
     fn active_window(&self) -> Option<Window> {
         let id = self

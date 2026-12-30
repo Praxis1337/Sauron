@@ -248,6 +248,7 @@ impl App {
                     }
                     Ok(None) => {
                         self.update_release = None;
+                        self.update_failed = None;
                         self.update_status = "Up to date".into();
                     }
                     // Background checks fail quietly (offline, local build…).
@@ -259,11 +260,13 @@ impl App {
                 if self.update_busy {
                     return Task::none();
                 }
+                self.update_failed = None;
                 let task = self.update(Msg::DownloadUpdate);
                 if !self.update_busy {
-                    self.update_link.say(&Say::Failed(
-                        "Sauron is busy with something else. Try again in a moment.".into(),
-                    ));
+                    let busy = "Sauron is busy with something else. Try again in a moment.";
+                    let why = self.update_failed.clone();
+                    self.update_link
+                        .say(&Say::Failed(why.unwrap_or_else(|| busy.into())));
                 }
                 return task;
             }
@@ -290,6 +293,22 @@ impl App {
                 }
             }
             Msg::DownloadUpdate => {
+                let free = !self.busy && !self.update_busy && !self.update_checking;
+                if free && !self.update_on_its_own && self.update_release.is_some() {
+                    let why = if self.updates_itself() {
+                        // One of those never restarts over unsaved words.
+                        self.focus_cannot_save()
+                            .map(|why| format!("{why} Sauron updates once it's saved."))
+                    } else {
+                        self.would_lose_words()
+                            .map(|why| format!("{why} Update again to go on without it."))
+                    };
+                    if let Some(why) = why {
+                        self.update_status.clone_from(&why);
+                        self.update_failed = Some(why);
+                        return Task::none();
+                    }
+                }
                 // Asked for on Dev: it skips the waiting, but like one that
                 // comes by itself it never cuts off what's running.
                 if self.updates_itself() && !self.update_on_its_own && !self.update_busy {
@@ -539,6 +558,7 @@ impl App {
             || self.eyes.popup_open
             || self.share.would_lose()
             || self.focus.timer.running
+            || self.focus_unsaved()
             || self.attendo.view.status == Status::Disconnecting
     }
 

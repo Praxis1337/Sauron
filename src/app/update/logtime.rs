@@ -136,8 +136,10 @@ impl App {
                     self.save();
                 }
             }
-            Msg::LogTimeHoverBar(bar) => {
-                self.logtime.hover_bar = bar;
+            Msg::LogTimeHoverBar(bar, true) => self.logtime.hover_bar = Some(bar),
+            // The one it went to may have said so first.
+            Msg::LogTimeHoverBar(bar, false) => {
+                self.logtime.hover_bar.take_if(|lit| *lit == bar);
             }
             Msg::LogTimeTimelineView(view) => {
                 let current = self.logtime.timeline_view.unwrap_or(TimelineView::Session);

@@ -243,12 +243,20 @@ fn a_phone_never_presses_a_red_button() {
     app.remove_damaged = Some(store::DamagedFiles {
         folder: docs,
         files: (0..5).map(|n| format!("{n}.png")).collect(),
+        folders: Vec::new(),
     });
     app.modal = Some(Modal::RemoveAll);
     let q = ask(&app);
     assert_eq!(q.title, "5 files can’t be opened");
     assert_eq!(notes(&q), ["And 2 more."]);
+    assert!(q.red && q.warn.unwrap().contains("gone for good"));
     assert!(!app.phone_may_answer());
+    // A whole folder isn't one more file, and it can still be got back.
+    let damaged = app.remove_damaged.as_mut().unwrap();
+    damaged.folders = vec!["0.png".into()];
+    let q = ask(&app);
+    assert_eq!(q.title, "1 folder and 4 files can’t be opened");
+    assert!(!q.red && q.warn.unwrap().contains("encrypted files are kept"));
     // Nor does it in the guided setups' own way.
     app.open(Modal::FaceSetup(crate::app::Setup::Password));
     assert!(app.question().is_none() && app.phone_may_answer());
@@ -768,6 +776,7 @@ fn damaged_files_left_out_are_not_asked_about_again() {
     let damaged = |folder: &Path| store::DamagedFiles {
         folder: folder.to_owned(),
         files: vec!["a.png".into()],
+        folders: Vec::new(),
     };
     app.open(Modal::RemoveAll);
     // Its folder still encrypted: the page stays, and offers to close

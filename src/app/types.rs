@@ -116,8 +116,8 @@ pub enum Msg {
     Flow(super::update::focus::FocusMsg),
     /// Home: turn Customize on or off.
     HomeCustomize(bool),
-    /// Home: the cursor is over this widget (or none).
-    HomeHover(Option<sauron::home_layout::Widget>),
+    /// Home: the pointer is over this widget, or left it.
+    HomeHover(sauron::home_layout::Widget, bool),
     /// Home: a press on a widget's body (a click, a long press, or a move).
     HomePress(sauron::home_layout::Widget),
     /// Home: a press on a widget's edge, to change its shape.
@@ -258,6 +258,8 @@ pub enum Msg {
     ChangePassword,
     CurrentPassword(String),
     PasswordChanged(Result<(), String>),
+    /// Face unlock's saved password went, after the folder password changed.
+    FacePasswordForgotten(Result<(), String>),
     GocryptfsInstalled(Result<String, String>),
     DropRule(u16),
     Quit,
@@ -517,8 +519,8 @@ pub enum Msg {
     LogTimeTimelineView(TimelineView),
     /// Inspect a recorded day by its offset from today.
     LogTimeSelectDay(Option<u8>),
-    /// The mouse entered (`Some`) or left (`None`) a bar of the week chart.
-    LogTimeHoverBar(Option<usize>),
+    /// The mouse is over this bar of the week chart, or left it.
+    LogTimeHoverBar(usize, bool),
     LogTimeRange(LogRange),
     LogTimeClock,
     /// Settings › Island, from the Log time popup.
@@ -840,43 +842,6 @@ impl IslandDesk {
     }
 }
 
-#[cfg(test)]
-mod island_desk_tests {
-    use super::IslandDesk;
-    use crate::app::desktop_clock::{Desk, GnomeClock};
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn the_wallpaper_is_looked_at_on_each_visit_and_again_after_a_failed_look() {
-        let mut desk = IslandDesk::default();
-        let t0 = Instant::now();
-        let clock = Some(GnomeClock::default());
-        assert!(desk.due(false, t0).is_none(), "the section isn't on screen");
-        // On screen: one look, not one per message.
-        assert!(desk.due(true, t0).is_some());
-        assert!(desk.due(true, t0).is_none(), "asked twice at once");
-        desk.looked(Desk::Same, clock, t0);
-        assert!(desk.due(true, t0 + Duration::from_secs(600)).is_none());
-        // Left and opened again: looked at again (a changed wallpaper is
-        // then read).
-        assert!(desk.due(false, t0).is_none());
-        assert!(desk.due(true, t0).is_some());
-        // A failed look is tried again after a pause, then a longer one.
-        desk.looked(Desk::Failed, clock, t0);
-        assert!(desk.due(true, t0 + Duration::from_secs(4)).is_none());
-        let t1 = t0 + IslandDesk::RETRY;
-        assert!(desk.due(true, t1).is_some(), "never tried again");
-        assert!(desk.due(true, t1).is_none(), "tried twice at once");
-        // (GNOME's clock settings not answering is a failed look too.)
-        desk.looked(Desk::Same, None, t1);
-        assert!(desk.due(true, t1 + IslandDesk::RETRY).is_none());
-        assert!(desk.due(true, t1 + 2 * IslandDesk::RETRY).is_some());
-        // One that works ends the retries.
-        desk.looked(Desk::Same, clock, t1);
-        assert!(desk.due(true, t1 + Duration::from_secs(600)).is_none());
-    }
-}
-
 /// Frames of the bare page still to be drawn before its picture is taken,
 /// once a hidden window is shown again: a window's picture copies its last
 /// frame, which may be the empty one drawn while it was hidden. Counted
@@ -1093,7 +1058,46 @@ pub struct VaultState {
     pub open_dirs: Option<BTreeSet<PathBuf>>,
     /// Folders open, but not at their own path (moved while open).
     pub moved_open: BTreeSet<PathBuf>,
+    /// Folders whose files anyone can read, though they aren't open.
+    pub in_plain: std::collections::BTreeMap<PathBuf, vault::Plain>,
     pub backups: Vec<(PathBuf, PathBuf)>,
     /// `None` when they weren't looked for: a vault job is running.
     pub unfinished: Option<Vec<vault::Unfinished>>,
+}
+
+#[cfg(test)]
+mod island_desk_tests {
+    use super::IslandDesk;
+    use crate::app::desktop_clock::{Desk, GnomeClock};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_wallpaper_is_looked_at_on_each_visit_and_again_after_a_failed_look() {
+        let mut desk = IslandDesk::default();
+        let t0 = Instant::now();
+        let clock = Some(GnomeClock::default());
+        assert!(desk.due(false, t0).is_none(), "the section isn't on screen");
+        // On screen: one look, not one per message.
+        assert!(desk.due(true, t0).is_some());
+        assert!(desk.due(true, t0).is_none(), "asked twice at once");
+        desk.looked(Desk::Same, clock, t0);
+        assert!(desk.due(true, t0 + Duration::from_secs(600)).is_none());
+        // Left and opened again: looked at again (a changed wallpaper is
+        // then read).
+        assert!(desk.due(false, t0).is_none());
+        assert!(desk.due(true, t0).is_some());
+        // A failed look is tried again after a pause, then a longer one.
+        desk.looked(Desk::Failed, clock, t0);
+        assert!(desk.due(true, t0 + Duration::from_secs(4)).is_none());
+        let t1 = t0 + IslandDesk::RETRY;
+        assert!(desk.due(true, t1).is_some(), "never tried again");
+        assert!(desk.due(true, t1).is_none(), "tried twice at once");
+        // (GNOME's clock settings not answering is a failed look too.)
+        desk.looked(Desk::Same, None, t1);
+        assert!(desk.due(true, t1 + IslandDesk::RETRY).is_none());
+        assert!(desk.due(true, t1 + 2 * IslandDesk::RETRY).is_some());
+        // One that works ends the retries.
+        desk.looked(Desk::Same, clock, t1);
+        assert!(desk.due(true, t1 + Duration::from_secs(600)).is_none());
+    }
 }

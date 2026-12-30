@@ -683,7 +683,7 @@ rsync error: some files/attrs were not transferred (see previous errors) (code 2
     );
 
     let real_folder = Path::new("/home/student/.config/BraveSoftware/Brave-Browser");
-    let msg = sync::format_damaged_error(real_folder, &parsed);
+    let msg = sync::format_damaged_error(real_folder, &parsed, &[]);
     assert!(msg.contains("4 encrypted files failed"), "{msg}");
     assert!(
         msg.contains("/home/student/.config/BraveSoftware/Brave-Browser/Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log"),
@@ -1039,7 +1039,7 @@ fn live_remove_all_handles_corrupt_diriv_non_ascii_and_backslash_siblings() {
     let msg =
         crate::vault::remove_all_with_skip(&p, "test-pass", &[(damaged.folder, damaged.files)])
             .unwrap();
-    assert!(msg.contains("Skipped 3 damaged unreadable files"), "{msg}");
+    assert!(msg.contains("Skipped 3 damaged unreadable items"), "{msg}");
     assert_eq!(
         fs::read(folder.join("Default/Bookmarks")).unwrap(),
         b"healthy-bookmarks"
@@ -1638,4 +1638,315 @@ fn live_files_saved_into_a_locked_folder_stay_in_reach() {
     open_one(&p, &b);
     lock_everything(&p).unwrap();
     remove_home(&p);
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_files_in_plain_sight_are_known_until_the_job_is_finished() {
+    let (p, a, _) = live_pair("plain");
+    assert!(in_plain_sight(&p).is_empty());
+    let project = stopped_before_the_swap(&p);
+    assert_eq!(
+        in_plain_sight(&p),
+        [(project.clone(), Plain::NotYet)].into()
+    );
+    // Finished as "Finish encrypting" does.
+    let one = [project.clone()];
+    crate::vault::unlock_only(&p, &one, test_pass(), None).unwrap();
+    assert!(in_plain_sight(&p).is_empty());
+    lock_everything(&p).unwrap();
+    // Its parent can't be written to disk: it stops right after its files
+    // came back.
+    let docs = a.parent().unwrap();
+    fs::set_permissions(docs, fs::Permissions::from_mode(0o300)).unwrap();
+    let stopped = remove_encryption(&p, &a, "test");
+    fs::set_permissions(docs, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(stopped.is_err());
+    assert_eq!(fs::read(a.join("old")).unwrap(), b"old");
+    assert_eq!(in_plain_sight(&p), [(a.clone(), Plain::Back)].into());
+    remove_encryption(&p, &a, "test").unwrap();
+    assert!(in_plain_sight(&p).is_empty() && !managed(&p, &a));
+    let _ = guard(&project, false);
+    remove_home(&p);
+}
+
+/// Comparisons while a folder is encrypted in place: its new copy, then once
+/// more before the swap. What's saved right after that one was never compared.
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_what_is_saved_during_the_last_check_is_in_the_encrypted_folder() {
+    for backed_up in [true, false] {
+        let (p, ..) = live_pair("last-check");
+        if !backed_up {
+            // No room for a backup: DELETE was typed.
+            fs::remove_dir_all(&p.local_disk).unwrap();
+        }
+        let project = new_project(&p);
+        let (new, old) = (project.join("late"), project.join("work"));
+        // As long as before, and within the same second.
+        let made = fs::metadata(&old).unwrap().modified().unwrap();
+        let since = made.duration_since(std::time::UNIX_EPOCH).unwrap();
+        let nudge = if since.subsec_nanos() < 500_000_000 {
+            1
+        } else {
+            -1
+        };
+        let over = moves::after_comparison(2, move || {
+            fs::write(new, b"late").unwrap();
+            fs::write(&old, b"more").unwrap();
+            let step = std::time::Duration::from_nanos(1000);
+            let dated = if nudge > 0 { made + step } else { made - step };
+            let work = File::options().write(true).open(&old).unwrap();
+            work.set_modified(dated).unwrap();
+        });
+        let one = std::slice::from_ref(&project);
+        crate::vault::add_folders(&p, one, test_pass(), None, !backed_up).unwrap();
+        drop(over);
+        assert_eq!(fs::read(project.join("late")).unwrap(), b"late");
+        assert_eq!(fs::read(project.join("work")).unwrap(), b"more");
+        assert_eq!(retained_backup(&p, &project).is_some(), backed_up);
+        lock_everything(&p).unwrap();
+        let _ = guard(&project, false);
+        remove_home(&p);
+    }
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_a_swap_stopped_before_its_last_look_takes_it_at_the_next_unlock() {
+    let (p, ..) = live_pair("swapped");
+    let project = stopped_before_the_swap(&p);
+    let saved = backup(&project).join("original");
+    fs::write(store(&p, &project).join(sync::SWAPPING), b"1").unwrap();
+    exchange(&project, &saved).unwrap();
+    fs::write(saved.join("late"), b"late").unwrap();
+    // Locking asks for no password: it stays closed, and unfinished.
+    lock_everything(&p).unwrap();
+    assert!(closed(&project) && !store(&p, &project).join(sync::IMPORTED).exists());
+    let error = delete_backup(&p, &project, "test").unwrap_err();
+    assert!(error.contains("hasn't finished encrypting"), "{error}");
+    // A wrong password leaves it closed.
+    let one = [project.clone()];
+    let wrong = Zeroizing::new("wrong".to_string());
+    crate::vault::unlock_only(&p, &one, wrong, None).unwrap_err();
+    assert!(closed(&project) && in_plain_sight(&p).is_empty());
+    // Also with all of them asked for, this one alone in the vault or not.
+    let wrong = Zeroizing::new("wrong".to_string());
+    crate::vault::execute(&p, Mode::Decrypt, &[], wrong, None).unwrap_err();
+    assert!(closed(&project));
+    // A program inside the original could still change it: that goes back.
+    let mut sleep = std::process::Command::new("sleep");
+    let mut sleep = sleep.arg("60").current_dir(&saved).spawn().unwrap();
+    let error = crate::vault::unlock_only(&p, &one, test_pass(), None).unwrap_err();
+    sleep.kill().unwrap();
+    sleep.wait().unwrap();
+    assert!(error.contains("isn't encrypted yet"), "{error}");
+    assert_eq!(fs::read(project.join("late")).unwrap(), b"late");
+    assert_eq!(
+        in_plain_sight(&p),
+        [(project.clone(), Plain::NotYet)].into()
+    );
+    crate::vault::unlock_only(&p, &one, test_pass(), None).unwrap();
+    assert_eq!(fs::read(project.join("late")).unwrap(), b"late");
+    assert_eq!(fs::read(saved.join("late")).unwrap(), b"late");
+    lock_everything(&p).unwrap();
+    let _ = guard(&project, false);
+    remove_home(&p);
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_a_copy_on_the_local_disk_is_no_backup_until_its_whole() {
+    let names = |p: &AppPaths| -> Vec<String> {
+        let dir = fs::read_dir(p.local_disk.join("sauron-backups")).unwrap();
+        dir.map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains("Project"))
+            .collect()
+    };
+    // Its last comparison there: the first of all when it's moved first.
+    for (plan, last) in [(backup::Plan::BackupAfter, 4), (backup::Plan::MoveFirst, 1)] {
+        let (p, ..) = live_pair("cut");
+        let project = new_project(&p);
+        // Not new: rsync leaves a time that's right to the second.
+        let before = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        File::open(&project).unwrap().set_modified(before).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let seen = p.clone();
+        let over = moves::after_comparison(last, move || tell.send(names(&seen)).unwrap());
+        import(&p, &project, "test", plan).unwrap();
+        drop(over);
+        let during = told.recv().unwrap();
+        assert!(
+            during.len() == 1 && during[0].starts_with(".copying-"),
+            "{during:?}"
+        );
+        let kept = retained_backup(&p, &project).unwrap();
+        assert_eq!(names(&p), [kept.file_name().unwrap().to_str().unwrap()]);
+        // One a power cut left: nothing mentions it, so it goes. Not while a
+        // vault job runs, as it could be that job's.
+        let left = kept.with_file_name(".copying-Project-1");
+        mkdir(&left).unwrap();
+        fs::write(left.join("work"), b"work").unwrap();
+        let lock = operation_lock(&p).unwrap();
+        backup::clear_cut_short(&p);
+        assert!(left.exists());
+        drop(lock);
+        backup::clear_cut_short(&p);
+        assert_eq!(names(&p).len(), 1);
+        assert_eq!(fs::read(kept.join("work")).unwrap(), b"work");
+        let _ = guard(&project, false);
+        remove_home(&p);
+    }
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_a_folder_is_encrypted_again_beside_its_older_original() {
+    let (p, ..) = live_pair("again");
+    // Stopped part way, then finished by Unlock: the original stays beside.
+    let project = stopped_before_the_swap(&p);
+    let one = [project.clone()];
+    crate::vault::unlock_only(&p, &one, test_pass(), None).unwrap();
+    crate::vault::remove_items(&p, &one, "test").unwrap();
+    fs::write(project.join("work"), b"newer").unwrap();
+    let done = crate::vault::add_folders(&p, &one, test_pass(), None, false).unwrap();
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"newer");
+    let start = format!(".screenguard-original-{}-", id(&project));
+    let older = fs::read_dir(&p.home_dir).unwrap().find_map(|e| {
+        let name = e.unwrap().file_name().into_string().unwrap();
+        name.starts_with(&start)
+            .then(|| p.home_dir.join(name).join("original"))
+    });
+    let older = older.unwrap();
+    assert_eq!(fs::read(older.join("work")).unwrap(), b"work");
+    let said = |w: &String| w.contains(older.to_str().unwrap());
+    assert!(done.warnings.iter().any(said), "{:?}", done.warnings);
+    lock_everything(&p).unwrap();
+    let _ = guard(&project, false);
+    remove_home(&p);
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_a_damaged_folder_is_called_one_and_its_encrypted_files_stay() {
+    // The small file that names its files, missing or damaged.
+    for missing in [true, false] {
+        let (p, a, _) = live_pair("damaged-dir");
+        open_one(&p, &a);
+        fs::create_dir(a.join("photos")).unwrap();
+        for n in 1..=3 {
+            fs::write(a.join(format!("photos/{n}.jpg")), b"picture").unwrap();
+        }
+        lock_everything(&p).unwrap();
+        let entries = fs::read_dir(store(&p, &a).join("cipher")).unwrap();
+        let mut dirs = entries.map(|e| e.unwrap().path()).filter(|e| e.is_dir());
+        let photos = dirs.next().unwrap();
+        let names = photos.join("gocryptfs.diriv");
+        fs::set_permissions(&names, fs::Permissions::from_mode(0o600)).unwrap();
+        if missing {
+            fs::remove_file(&names).unwrap();
+        } else {
+            fs::write(&names, b"short").unwrap();
+        }
+        let one = [a.clone()];
+        let error = crate::vault::remove_items_with_skip(&p, &one, "test", &[]).unwrap_err();
+        assert!(
+            error.message.starts_with("1 folder cannot be read"),
+            "{}",
+            error.message
+        );
+        let damaged = error.damaged.unwrap();
+        assert_eq!(damaged.files, ["photos"]);
+        assert_eq!(damaged.folders, ["photos"]);
+        let skip = [(damaged.folder, damaged.files)];
+        let said = crate::vault::remove_items_with_skip(&p, &one, "test", &skip).unwrap();
+        assert_eq!(fs::read(a.join("old")).unwrap(), b"old");
+        let kept = fs::read_dir(&p.vault_dir).unwrap().find_map(|e| {
+            let path = e.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            name.starts_with(".kept-").then_some(path)
+        });
+        let kept = kept.expect("its encrypted files are kept");
+        assert!(said.contains(kept.to_str().unwrap()), "{said}");
+        let photos = kept.join("cipher").join(photos.file_name().unwrap());
+        assert!(fs::read_dir(photos).unwrap().count() >= 3);
+        remove_home(&p);
+    }
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_a_wrong_password_is_refused_with_everything_open() {
+    let (p, a, _) = live_pair("any");
+    open_everything(&p).unwrap();
+    let wrong = || Zeroizing::new("wrong".to_string());
+    crate::vault::execute(&p, Mode::Decrypt, &[], wrong(), None).unwrap_err();
+    crate::vault::unlock_only(&p, std::slice::from_ref(&a), wrong(), None).unwrap_err();
+    crate::vault::execute(&p, Mode::Decrypt, &[], test_pass(), None).unwrap();
+    assert_eq!(unlocked_dirs(&p).unwrap().len(), 2);
+    lock_everything(&p).unwrap();
+    remove_home(&p);
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_removing_encryption_never_asks_for_the_desktops_keyring() {
+    use crate::face::keyring::fake::LOCKED;
+    for all in [true, false] {
+        let (p, a, b) = live_pair("ring");
+        LOCKED.set(true);
+        let done = if all {
+            crate::vault::remove_all(&p, "test")
+        } else {
+            crate::vault::remove_items(&p, &[a, b], "test")
+        };
+        let still_locked = LOCKED.replace(false);
+        done.unwrap();
+        assert!(still_locked, "it asked to unlock it");
+        remove_home(&p);
+    }
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_an_old_original_never_undoes_what_was_written_since() {
+    // As versions before 0.6.1 left it: no word that the import is complete,
+    // and the original still beside the folder.
+    let (p, ..) = live_pair("very-old");
+    let project = new_project(&p);
+    sync::enroll(&p, &project, "test", &project, false).unwrap();
+    let one = [project.clone()];
+    crate::vault::unlock_only(&p, &one, test_pass(), None).unwrap();
+    fs::write(project.join("work"), b"edited since").unwrap();
+    fs::write(project.join("new"), b"new").unwrap();
+    lock_everything(&p).unwrap();
+    fs::remove_file(store(&p, &project).join(sync::IMPORTED)).unwrap();
+    let saved = backup(&project).join("original");
+    assert_eq!(fs::read(saved.join("work")).unwrap(), b"work");
+    crate::vault::unlock_only(&p, &one, test_pass(), None).unwrap();
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"edited since");
+    assert_eq!(fs::read(project.join("new")).unwrap(), b"new");
+    lock_everything(&p).unwrap();
+    let _ = guard(&project, false);
+    remove_home(&p);
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_an_import_stopped_once_its_placeholder_was_closed_still_finishes() {
+    for mode in [0o000, 0o200] {
+        let (p, ..) = live_pair("shut-placeholder");
+        let project = stopped_before_the_swap(&p);
+        fs::write(store(&p, &project).join(sync::SWAPPING), b"1").unwrap();
+        let saved = backup(&project).join("original");
+        fs::set_permissions(&saved, fs::Permissions::from_mode(mode)).unwrap();
+        let one = [project.clone()];
+        crate::vault::unlock_only(&p, &one, test_pass(), None).unwrap();
+        assert_eq!(fs::read(project.join("work")).unwrap(), b"work");
+        let root = store(&p, &project);
+        assert!(root.join(sync::IMPORTED).exists() && !root.join(sync::SWAPPING).exists());
+        lock_everything(&p).unwrap();
+        let _ = guard(&project, false);
+        remove_home(&p);
+    }
 }

@@ -4,10 +4,10 @@ use super::{
     cancelled,
     fs::{collect_entries, open_staged_file, Collected},
     protocol::{
-        compute_resume_id, decode_resume_entries, encode_file_header, encode_offer,
-        manifest_update_header, snippet_preview, Offer, StagedFile, FRAME_ACCEPT, FRAME_ACK,
-        FRAME_CANCEL, FRAME_DONE, FRAME_FILE_CHUNK, FRAME_FILE_HEADER, FRAME_OFFER, FRAME_REJECT,
-        FRAME_TEXT_BODY,
+        compute_resume_id, decode_resume_entries, encode_file_header, encode_folder, encode_offer,
+        manifest_update_folder, manifest_update_header, snippet_preview, takes_folders, Offer,
+        StagedFile, FRAME_ACCEPT, FRAME_ACK, FRAME_CANCEL, FRAME_DONE, FRAME_FILE_CHUNK,
+        FRAME_FILE_HEADER, FRAME_FOLDER, FRAME_OFFER, FRAME_REJECT, FRAME_TEXT_BODY,
     },
     resume_wait, CHUNK_SIZE, FRAME_IDLE_TIMEOUT, IO_QUEUE_DEPTH, MAX_TEXT_BYTES,
     OFFER_DECISION_TIMEOUT, PROGRESS_INTERVAL,
@@ -57,6 +57,7 @@ enum SenderItem {
         resume_offset: u64,
     },
     Chunk(Vec<u8>),
+    Folder(String),
     Done([u8; 32]),
     Cancelled,
     Error(String),
@@ -82,6 +83,7 @@ pub async fn run_sender(
         files,
         total_bytes,
         left_out,
+        mut empty_folders,
     } = match tokio::task::spawn_blocking(move || collect_entries(&paths)).await {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
@@ -109,7 +111,9 @@ pub async fn run_sender(
         left_out,
     });
 
-    let Some(mut ch) = connect_and_handshake(id, &peer_host, addr, &pin, &tx_events).await else {
+    let Some(mut ch) =
+        connect_unless_cancelled(id, &peer_host, addr, &pin, &cancel, &tx_events).await
+    else {
         return;
     };
 
@@ -137,18 +141,28 @@ pub async fn run_sender(
         state: TransferState::WaitingAccept,
     });
 
-    let accept_payload = match wait_for_accept(id, &peer_host, &mut ch, &cancel, &tx_events).await {
-        Some(p) => p,
-        None => return,
-    };
+    let accept_payload =
+        match wait_for_accept(id, &peer_host, total_bytes, &mut ch, &cancel, &tx_events).await {
+            Some(p) => p,
+            None => return,
+        };
     let resume_map = decode_resume_entries(&accept_payload);
+    // An older Sauron there doesn't take empty folders: said, but for Git's
+    // own, which it makes again.
+    if !takes_folders(&accept_payload) {
+        let mut names = std::mem::take(&mut empty_folders);
+        names.retain(|name| !name.contains("/.git/"));
+        if !names.is_empty() {
+            let _ = tx_events.send(ShareEvent::TransferLeftOut { id, names });
+        }
+    }
 
     // Offload all disk reads + SHA-256 hashing onto a blocking worker piped
     // through a bounded channel so Tokio async workers stay completely unblocked.
     let (io_tx, mut io_rx) = mpsc::channel::<SenderItem>(IO_QUEUE_DEPTH);
     let cancel_io = Arc::clone(&cancel);
     let reader_task = tokio::task::spawn_blocking(move || {
-        sender_read_loop(files, resume_map, cancel_io, io_tx);
+        sender_read_loop(files, empty_folders, resume_map, cancel_io, io_tx);
     });
 
     let started = Instant::now();
@@ -218,6 +232,16 @@ pub async fn run_sender(
                     last_tick = Instant::now();
                 }
             }
+            SenderItem::Folder(rel_path) => {
+                let folder = encode_folder(&rel_path);
+                let idle = resume_wait(FRAME_IDLE_TIMEOUT, resumed_bytes);
+                let frame = (FRAME_FOLDER, folder.as_slice());
+                if let Err(e) = send_or_stop(&mut ch, frame, idle, &peer_host, &cancel).await {
+                    cancel.store(true, Ordering::Relaxed);
+                    e.report(id, &tx_events);
+                    return;
+                }
+            }
             SenderItem::Done(digest) => {
                 final_digest = Some(digest);
                 break;
@@ -277,12 +301,28 @@ async fn send_or_stop(
     };
     tokio::select! {
         biased;
-        sent = ch.send_frame(kind, payload) => sent.map_err(Unsent::Failed),
+        sent = ch.send_frame(kind, payload) => match sent {
+            Ok(()) => Ok(()),
+            Err(error) => Err(last_word(ch).await.unwrap_or(Unsent::Failed(error))),
+        },
         _ = given_up => Err(Unsent::Cancelled),
         _ = tokio::time::sleep(idle) => Err(Unsent::Failed(format!(
             "{peer_host} stalled for over {} seconds during transfer.",
             idle.as_secs()
         ))),
+    }
+}
+
+/// What the peer said before it closed the connection: its own Cancel, or
+/// what went wrong there. None when it just went away.
+async fn last_word(ch: &mut EncryptedChannel<TcpStream>) -> Option<Unsent> {
+    match tokio::time::timeout(CANCEL_GRACE, ch.recv_frame()).await {
+        Ok(Ok((FRAME_CANCEL, _))) => Some(Unsent::Cancelled),
+        Ok(Ok((FRAME_REJECT, reason))) => {
+            let said = sanitize_peer_text(&String::from_utf8_lossy(&reason), 180);
+            (!said.is_empty()).then_some(Unsent::Failed(said))
+        }
+        _ => None,
     }
 }
 
@@ -299,6 +339,7 @@ async fn say_cancel(ch: &mut EncryptedChannel<TcpStream>) {
 /// read pass and streams remaining chunks through `tx`.
 fn sender_read_loop(
     files: Vec<StagedFile>,
+    empty_folders: Vec<String>,
     resume_map: HashMap<String, (u64, [u8; 32])>,
     cancel: Arc<AtomicBool>,
     tx: mpsc::Sender<SenderItem>,
@@ -410,6 +451,13 @@ fn sender_read_loop(
         }
     }
 
+    for folder in empty_folders {
+        manifest_update_folder(&mut manifest, &folder);
+        if tx.blocking_send(SenderItem::Folder(folder)).is_err() {
+            return;
+        }
+    }
+
     let digest: [u8; 32] = manifest.finalize().into();
     let _ = tx.blocking_send(SenderItem::Done(digest));
 }
@@ -458,7 +506,9 @@ pub async fn run_sender_text(
         left_out: Vec::new(),
     });
 
-    let Some(mut ch) = connect_and_handshake(id, &peer_host, addr, &pin, &tx_events).await else {
+    let Some(mut ch) =
+        connect_unless_cancelled(id, &peer_host, addr, &pin, &cancel, &tx_events).await
+    else {
         return;
     };
 
@@ -485,7 +535,7 @@ pub async fn run_sender_text(
         state: TransferState::WaitingAccept,
     });
 
-    if wait_for_accept(id, &peer_host, &mut ch, &cancel, &tx_events)
+    if wait_for_accept(id, &peer_host, 0, &mut ch, &cancel, &tx_events)
         .await
         .is_none()
     {
@@ -506,6 +556,28 @@ pub async fn run_sender_text(
     }
 
     wait_for_final_ack(id, &mut ch, 0, &cancel, &tx_events).await;
+}
+
+/// [`connect_and_handshake`], given up as soon as Cancel is pressed.
+async fn connect_unless_cancelled(
+    id: u64,
+    peer_host: &str,
+    addr: SocketAddr,
+    pin: &str,
+    cancel: &AtomicBool,
+    tx_events: &mpsc::UnboundedSender<ShareEvent>,
+) -> Option<EncryptedChannel<TcpStream>> {
+    let ch = tokio::select! {
+        biased;
+        _ = cancelled(cancel) => None,
+        ch = connect_and_handshake(id, peer_host, addr, pin, tx_events) => Some(ch?),
+    };
+    // Nothing is offered once it's cancelled.
+    let ch = ch.filter(|_| !cancel.load(Ordering::Relaxed));
+    if ch.is_none() {
+        let _ = tx_events.send(ShareEvent::TransferCancelled { id });
+    }
+    ch
 }
 
 async fn connect_and_handshake(
@@ -570,6 +642,8 @@ async fn connect_and_handshake(
 async fn wait_for_accept(
     id: u64,
     peer_host: &str,
+    // Once accepted, the peer first reads again what it already had.
+    total_bytes: u64,
     ch: &mut EncryptedChannel<TcpStream>,
     cancel: &Arc<AtomicBool>,
     tx_events: &mpsc::UnboundedSender<ShareEvent>,
@@ -581,7 +655,7 @@ async fn wait_for_accept(
             let _ = tx_events.send(ShareEvent::TransferCancelled { id });
             None
         }
-        _ = tokio::time::sleep(OFFER_DECISION_TIMEOUT) => {
+        _ = tokio::time::sleep(resume_wait(OFFER_DECISION_TIMEOUT, total_bytes)) => {
             let _ = ch.send_frame(FRAME_CANCEL, &[]).await;
             let _ = ch.flush().await;
             let _ = tx_events.send(ShareEvent::TransferFailed {

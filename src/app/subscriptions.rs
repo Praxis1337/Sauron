@@ -485,6 +485,7 @@ fn network_watch(
                             let shared = watch;
                             let mut watch = shared.lock().unwrap_or_else(|e| e.into_inner());
                             let previous = watch.unavailable;
+                            let connected = watch.someone_connected();
                             let peers = watch.poll(&config);
                             let closed = std::mem::take(&mut watch.closed);
                             let ignored = std::mem::take(&mut watch.ignored);
@@ -492,6 +493,7 @@ fn network_watch(
                             // Ignored connections closing need no word to
                             // the app: only their opening is counted.
                             let news = (previous != watch.unavailable
+                                || connected != watch.someone_connected()
                                 || !peers.is_empty()
                                 || !closed.is_empty()
                                 || !ignored.is_empty()

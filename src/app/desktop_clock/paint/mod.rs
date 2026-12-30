@@ -24,6 +24,8 @@ mod media_card;
 mod pill;
 mod tabs;
 
+#[cfg(test)]
+pub use banner::ask_button_at;
 pub use banner::{ask_hit, banner_hit, BannerHit};
 pub use calendar::{cal_height, cal_hit, on_list, picked_at, today_counted, CalHit, Calendar};
 pub use canvas::Fonts;

@@ -36,26 +36,39 @@ pub(super) fn stamped_capture(name: &str, now: chrono::NaiveDateTime) -> bool {
     let Some(stem) = name.strip_suffix(".png") else {
         return false;
     };
-    const STAMP: usize = "2026-12-27 10-00-00".len();
     !name.starts_with('.')
         && stem.contains(char::is_alphabetic)
-        && (0..stem.len())
-            .filter_map(|at| stem.get(at..at + STAMP))
-            .filter_map(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H-%M-%S").ok())
-            .any(|at| (now - at).abs() < chrono::TimeDelta::days(1))
+        && stamps(stem).any(|at| (now - at).abs() < chrono::TimeDelta::days(1))
+}
+
+/// Whether `name` has a time stamp in it, and none from around `now`.
+fn stamped_long_ago(name: &str, now: chrono::NaiveDateTime) -> bool {
+    let mut stamps = stamps(name).peekable();
+    stamps.peek().is_some() && !stamps.any(|at| (now - at).abs() < chrono::TimeDelta::days(1))
+}
+
+/// The time stamps in `name`, as GNOME writes them.
+fn stamps(name: &str) -> impl Iterator<Item = chrono::NaiveDateTime> + '_ {
+    const STAMP: usize = "2026-12-27 10-00-00".len();
+    (0..name.len())
+        .filter_map(|at| name.get(at..at + STAMP))
+        .filter_map(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H-%M-%S").ok())
 }
 
 /// Whether the new file `name` in `folder` is a capture by GNOME, and
-/// whether a recording. `known` are GNOME's folders; elsewhere, and
-/// in other languages, only a file `created` there with a fresh time stamp.
+/// whether a recording: only a file `created` there, as GNOME makes its own
+/// in place, and not with the time stamp of an old one. `known` are GNOME's
+/// folders; elsewhere, and in other languages, it must have a fresh stamp.
 fn new_capture(folder: &Path, name: &str, created: bool, known: &CaptureFolders) -> Option<bool> {
+    let now = chrono::Local::now().naive_local();
+    if !created || stamped_long_ago(name, now) {
+        return None;
+    }
     known
         .contains(folder)
         .then(|| gnome_capture(name))
         .flatten()
-        .or_else(|| {
-            (created && stamped_capture(name, chrono::Local::now().naive_local())).then_some(false)
-        })
+        .or_else(|| stamped_capture(name, now).then_some(false))
 }
 
 /// The folders GNOME saves screenshots and recordings in: the Pictures and

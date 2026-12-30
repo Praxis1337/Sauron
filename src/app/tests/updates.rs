@@ -766,3 +766,54 @@ fn turned_off_a_stopped_download_says_nothing() {
     assert_eq!(app.update_card, UpdateCard::Closed);
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn a_failed_check_is_forgotten_once_one_works() {
+    let (mut app, home) = calm_app("update-error");
+    let channel = app.c.update_channel;
+    let failed = "Download failed: curl: (6) Could not resolve host".to_string();
+    let _ = app.update(Msg::UpdatesChecked(false, channel, Err(failed)));
+    assert!(app.update_failed.is_some());
+    // The background check, every 30 minutes.
+    let _ = app.update(Msg::UpdatesChecked(true, channel, Ok(None)));
+    let left = app.update_failed.clone();
+    let _ = std::fs::remove_dir_all(home);
+    assert_eq!(app.update_status, "Up to date");
+    assert_eq!(left, None);
+}
+
+/// An app with words in a note that can't be saved, and a build to install.
+fn with_unsaved_words(name: &str, dev: bool) -> (App, PathBuf, PathBuf) {
+    use crate::app::update::focus::FocusMsg as F;
+    use std::os::unix::fs::PermissionsExt;
+    let (mut app, home) = super::pages::notes_app(name, &[("One.md", "text")]);
+    let dir = app.focus.dir.clone();
+    let _ = app.update(Msg::Flow(F::Note(0)));
+    paste(&mut app, "typed ");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if dev {
+        app.c.update_channel = sauron::updates::Channel::Dev;
+    }
+    app.update_release = Some(release(90));
+    (app, home, dir)
+}
+
+#[test]
+fn an_update_refused_for_unsaved_words_says_why() {
+    use crate::update_card::link::Heard;
+    use std::os::unix::fs::PermissionsExt;
+    for dev in [false, true] {
+        let (mut app, home, dir) = with_unsaved_words(&format!("update-unsaved-{dev}"), dev);
+        let _ = app.update(Msg::UpdateCard(Heard::Update));
+        let why = app.update_failed.clone().unwrap_or_default();
+        let first = app.update_busy;
+        let _ = app.update(Msg::DownloadUpdate);
+        let second = app.update_busy;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(home).unwrap();
+        assert!(!first && why.contains("One.md"), "{dev}: {why}");
+        // On Dev it only ever waits for them; else the second press goes on.
+        assert_eq!(second, !dev);
+        assert_eq!(why.contains("Update again"), !dev, "{why}");
+    }
+}

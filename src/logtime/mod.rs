@@ -141,6 +141,18 @@ impl SessionRecord {
     pub fn is_locked(&self) -> bool {
         self.logout_at.is_none() && self.locks.last().is_some_and(|(_, end)| end.is_none())
     }
+
+    /// The clock was moved by this many seconds: so are the times it gave.
+    pub(super) fn shift(&mut self, by: i64) {
+        self.login_at += by;
+        self.last_seen_at += by;
+        for (from, to) in &mut self.locks {
+            *from += by;
+            if let Some(to) = to {
+                *to += by;
+            }
+        }
+    }
 }
 
 /// Kind of chronological session event written to disk.

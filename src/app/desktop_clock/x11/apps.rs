@@ -61,12 +61,7 @@ pub(super) fn app_window(d: &Desktop, n: &Notice) -> Option<Window> {
     let atom = |name: &[u8]| -> Option<Atom> {
         Some(d.c.intern_atom(false, name).ok()?.reply().ok()?.atom)
     };
-    let (list, title, utf8, pid) = (
-        atom(b"_NET_CLIENT_LIST")?,
-        atom(b"_NET_WM_NAME")?,
-        atom(b"UTF8_STRING")?,
-        atom(b"_NET_WM_PID")?,
-    );
+    let (list, pid) = (atom(b"_NET_CLIENT_LIST")?, atom(b"_NET_WM_PID")?);
     let windows: Vec<Window> =
         d.c.get_property(false, d.root, list, AtomEnum::WINDOW, 0, 4096)
             .ok()?
@@ -102,12 +97,7 @@ pub(super) fn app_window(d: &Desktop, n: &Notice) -> Option<Window> {
             return Some(w);
         }
     }
-    let want = plain_name(&n.app);
-    newest().find(|&w| is_named(&class(w), &n.app)).or_else(|| {
-        newest().find(|&w| {
-            want.len() >= 3 && plain_name(&window_text(d, w, title, utf8)).contains(&want)
-        })
-    })
+    newest().find(|&w| is_named(&class(w), &n.app))
 }
 
 /// The player's windows with their titles, the most recent first: those
@@ -447,5 +437,59 @@ mod tests {
             .expect("it gives up");
         assert!(failed);
         assert!(took >= Duration::from_millis(100) && took < Duration::from_secs(2));
+    }
+
+    /// A click on a notification of an app with no window open: which
+    /// window was asked for, and whether the app is started.
+    fn clicked(n: &Notice, class: &str, title: &str) -> (Vec<u32>, Option<bool>) {
+        use super::super::fake::FakeX;
+        let x = FakeX::start();
+        x.world().window(0x500001, class, title, (0, 0, 800, 600));
+        x.world().stack(&[0x500001], 0x500001);
+        let d = Desktop::open().unwrap();
+        let opening = open_notice(&d, n, 1);
+        let starts = match opening {
+            Opening::Starting(rx) => rx.recv_timeout(Duration::from_secs(5)).ok(),
+            _ => None,
+        };
+        std::thread::sleep(Duration::from_millis(1200));
+        let asked = x.world().asked.iter().map(|a| a.0).collect();
+        (asked, starts)
+    }
+
+    #[test]
+    #[ignore = "runs the real island on a pretend display, alone"]
+    fn on_a_pretend_display_a_click_brings_up_the_app_not_a_page_about_it() {
+        // Discord is installed (in the test's own home), its window closed
+        // to the tray; a browser shows a page called Discord.
+        let apps = std::path::PathBuf::from(std::env::var("XDG_DATA_HOME").unwrap());
+        assert!(apps.starts_with("/tmp"), "the test's own home");
+        let apps = apps.join("applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let entry = apps.join("discord.desktop");
+        std::fs::write(
+            &entry,
+            "[Desktop Entry]\nType=Application\nName=Discord\nExec=discord\n",
+        )
+        .unwrap();
+        let mut n = Notice::example("discord", "Ana", "hi");
+        n.entry = Some("discord".into());
+        let zen = (
+            "Navigator\0zen\0",
+            "(3) Discord | #general \u{2014} Zen Browser",
+        );
+        let with_page = clicked(&n, zen.0, zen.1);
+        let without = clicked(&n, zen.0, "Wikipedia \u{2014} Zen Browser");
+        let mut jazz = Notice::example("Zen", "Download finished", "");
+        jazz.entry = Some("zen".into());
+        let across = clicked(&jazz, "gedit\0Gedit\0", "Jazz enthusiasts.txt");
+        std::fs::remove_file(entry).unwrap();
+        assert_eq!(without, (vec![], Some(true)), "started, as it should be");
+        assert_eq!(
+            with_page,
+            (vec![], Some(true)),
+            "the browser came up instead"
+        );
+        assert_eq!(across.0, Vec::<u32>::new());
     }
 }

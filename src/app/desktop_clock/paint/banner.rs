@@ -7,7 +7,7 @@ use super::super::{
 };
 use super::{
     ago,
-    canvas::{between, fit, round_path, wrap, Canvas, Fonts},
+    canvas::{app_ago, between, fit, round_path, wrap, Canvas, Fonts},
     card_left,
     glyphs::face,
     grown::Notes,
@@ -202,8 +202,7 @@ pub(super) fn full_content(
     (ox, oy): (f32, f32),
 ) {
     face(c, n, ox + 12., oy + 12., 38.);
-    let meta = format!("{} · {}", n.app, ago(n.at, notes.list.wall));
-    let meta = fit(c, &meta, 12, 140.);
+    let meta = app_ago(c, &n.app, &ago(n.at, notes.list.wall), 140.);
     let title = if n.title.is_empty() { &n.app } else { &n.title };
     banner_text(c, k, (ox, oy), title, &meta, &n.body);
     let (top, bh) = FULL_BUTTONS;
@@ -349,6 +348,19 @@ fn level(widths: &[f32], room: f32) -> f32 {
         left -= w;
     }
     f32::INFINITY
+}
+
+/// The middle of the ask's button `i`, from the grown window's left (the
+/// capsule in its middle) and from the island's top.
+#[cfg(test)]
+pub fn ask_button_at(fonts: &mut Fonts, ask: &Ask, i: usize) -> (f32, f32) {
+    let mut c = Canvas::new(fonts, 1, 1);
+    let (h, up) = ASK_BUTTONS;
+    let top = ask_height(&mut c, ask) - up - h;
+    let laid = ask_buttons(&mut c, ask);
+    let (_, _, x, w) = laid.iter().find(|b| b.0 == i).unwrap();
+    let left = card_left(Shape::default(), ASK.0);
+    (left + x + w / 2., top + h / 2.)
 }
 
 /// Which of the ask's buttons is under `(x, y)` in the grown window.

@@ -133,7 +133,7 @@ impl App {
         if self.busy || self.modal.is_some() {
             return None;
         }
-        let (id, args) = self.waiting_browser.take()?;
+        let (id, args) = self.waiting_browser.pop_front()?;
         Some(self.update(Msg::OpenBrowser(id, args)))
     }
 
@@ -197,7 +197,9 @@ impl App {
                             browser.name
                         )
                     };
-                    self.waiting_browser = Some(asked);
+                    // One request for each browser, the newest.
+                    self.waiting_browser.retain(|(id, _)| *id != asked.0);
+                    self.waiting_browser.push_back(asked);
                     self.focused = true;
                     return crate::app::show_window();
                 }

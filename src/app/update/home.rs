@@ -195,7 +195,11 @@ impl App {
         let g = self.home_geo();
         match msg {
             Msg::HomeCustomize(on) => self.home_customize(on),
-            Msg::HomeHover(w) => self.home.hover = w,
+            Msg::HomeHover(w, true) => self.home.hover = Some(w),
+            // The one it went to may have said so first.
+            Msg::HomeHover(w, false) => {
+                self.home.hover.take_if(|lit| *lit == w);
+            }
             Msg::HomePress(widget) => {
                 self.home.press = Some(Press {
                     widget,

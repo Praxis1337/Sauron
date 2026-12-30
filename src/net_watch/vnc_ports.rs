@@ -138,6 +138,7 @@ struct Server {
 pub(super) struct Finder {
     /// Whether each process seen so far is a VNC server.
     known: HashMap<u32, bool>,
+    kernel: crate::procs::KernelThreads,
     servers: Vec<Server>,
     /// When each running server was first seen.
     since: HashMap<u32, Instant>,
@@ -207,9 +208,17 @@ impl Finder {
         }
         let alive: HashSet<u32> = pids.iter().copied().collect();
         self.known.retain(|pid, _| alive.contains(pid));
+        self.kernel.scan(&alive);
         for pid in pids {
-            if full || self.known.get(&pid).copied().unwrap_or(true) {
+            if self.kernel.has(pid) {
+                continue;
+            }
+            let seen = self.known.get(&pid).copied();
+            if full || seen.unwrap_or(true) {
                 let server = server_at(root, pid);
+                if server.is_none() {
+                    self.kernel.look(root, pid);
+                }
                 self.known.insert(pid, server.is_some());
                 self.servers.extend(server);
             }

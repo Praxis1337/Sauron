@@ -188,3 +188,46 @@ fn each_program_that_records_is_reported_once() {
     assert_eq!(news(&[user(0, "a")], 21), ["a"]);
     assert_eq!(news(&[user(0, "a"), user(0, "b")], 22), ["b"]);
 }
+
+/// What `pactl list source-outputs` said of a recorder renamed Discord, run
+/// with a list of processes of its own (as Flatpak does) on a real
+/// PulseAudio server with a null microphone.
+const SANDBOXED: &str = "Source Output #0\n\tDriver: protocol-native.c\n\tOwner Module: 1\n\tClient: 0\n\tSource: 0\n\tCorked: no\n\tProperties:\n\t\tapplication.name = \"Discord\"\n\t\tapplication.process.id = \"2\"\n\t\tapplication.process.user = \"me\"\n\t\tapplication.process.binary = \"Discord\"\n";
+
+#[test]
+fn a_sandboxed_recorder_is_named_and_not_a_system_process() {
+    let users: Vec<User> = recordings(SANDBOXED).iter().map(recording_user).collect();
+    assert_eq!(users.len(), 1);
+    assert!(users[0].program.contains("Discord"), "{users:?}");
+    assert_ne!(users[0].uid, Some(0), "{users:?}");
+}
+
+#[test]
+fn a_second_sandboxed_recorder_with_the_same_number_is_new() {
+    let now = Instant::now();
+    let mut state = State::default();
+    let first = recordings(SANDBOXED);
+    let users = |streams: &[Recording]| streams.iter().map(recording_user).collect::<Vec<_>>();
+    assert_eq!(state.newcomers(&users(&first), now).len(), 1);
+    let second = SANDBOXED
+        .replace("Output #0", "Output #1")
+        .replace("Discord", "zoom");
+    let both = recordings(&format!("{SANDBOXED}{second}"));
+    assert_eq!(both.len(), 2);
+    let new = state.newcomers(&users(&both), now + Duration::from_secs(1));
+    assert_eq!(new.len(), 1, "the second program is not told");
+}
+
+#[test]
+fn a_recorder_outside_a_sandbox_keeps_its_number() {
+    let me = std::process::id();
+    let exe = std::env::current_exe().unwrap();
+    let binary = exe.file_name().unwrap().to_string_lossy().into_owned();
+    let user = recording_user(&Recording {
+        index: 4,
+        source: 1,
+        pid: Some(me),
+        binary: Some(binary),
+    });
+    assert_eq!(user.pid, me);
+}

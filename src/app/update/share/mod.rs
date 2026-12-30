@@ -6,7 +6,7 @@
 
 mod events;
 mod state;
-mod vault_link;
+pub(in crate::app) mod vault_link;
 
 #[cfg(test)]
 pub(in crate::app) use events::ended_text;
@@ -18,9 +18,8 @@ use iced::{
     Task,
 };
 use sauron::share::{
-    crypto::normalize_pin,
-    transfer::{free_space_bytes, MAX_TEXT_BYTES},
-    PeerInfo, ShareCmd, TransferDirection, TransferState,
+    crypto::normalize_pin, transfer::MAX_TEXT_BYTES, PeerInfo, ShareCmd, TransferDirection,
+    TransferState,
 };
 use std::{path::PathBuf, time::Instant};
 
@@ -248,8 +247,7 @@ impl App {
                 }
 
                 // Reset staged drop zone / text composer once the multi-send starts.
-                self.share.staged.clear();
-                self.share.set_text(String::new());
+                self.share.clear_draft(&payload);
                 self.share.selected_peers.clear();
 
                 let mut started = 0usize;
@@ -285,8 +283,7 @@ impl App {
                     return Task::none();
                 };
                 if let Some(pin) = self.share.verified_pins.get(&peer.ip).cloned() {
-                    self.share.staged.clear();
-                    self.share.set_text(String::new());
+                    self.share.clear_draft(&payload);
                     self.start_share_payload(peer, pin, payload);
                     return Task::none();
                 }
@@ -340,12 +337,11 @@ impl App {
                         Some(format!("Enter the 6-digit code shown on {}.", peer.host));
                     return Task::none();
                 };
-                let payload = match self
-                    .share
-                    .pending_payload
-                    .take()
-                    .or_else(|| self.share.current_payload())
-                {
+                // A retry, or one of several posts, brings its own: what's in
+                // the composer is something else.
+                let own = self.share.pending_payload.take();
+                let drafted = own.is_none();
+                let payload = match own.or_else(|| self.share.current_payload()) {
                     Some(p) => p,
                     None => {
                         self.share.pin_error =
@@ -353,8 +349,9 @@ impl App {
                         return Task::none();
                     }
                 };
-                self.share.staged.clear();
-                self.share.set_text(String::new());
+                if drafted {
+                    self.share.clear_draft(&payload);
+                }
                 self.share.pin_target = None;
                 self.share.pin_input.clear();
                 self.share.pin_error = None;
@@ -379,20 +376,16 @@ impl App {
                         ));
                         return self.unlock_share_vault();
                     }
-                    if let Some(t) = self.share.transfers.iter().find(|t| t.id == id) {
-                        if let Some(avail) = free_space_bytes(&save_dir) {
-                            if avail < t.total_bytes.saturating_add(32 * 1024 * 1024) {
-                                self.share.banner = Some((
-                                    format!(
-                                        "Only {} free in {} — pick a folder with more space first.",
-                                        sauron::share::format_bytes(avail),
-                                        save_dir.display()
-                                    ),
-                                    true,
-                                ));
-                                return Task::none();
-                            }
-                        }
+                    if let Err(free) = self.share.room_for(id, &save_dir, 32 * 1024 * 1024) {
+                        self.share.banner = Some((
+                            format!(
+                                "Only {} free in {} — pick a folder with more space first.",
+                                sauron::share::format_bytes(free),
+                                save_dir.display()
+                            ),
+                            true,
+                        ));
+                        return Task::none();
                     }
                 }
                 let require_gocryptfs = !is_text && self.share_uses_vault();
@@ -509,10 +502,9 @@ impl App {
 
         self.share.retry_specs.insert(id, (peer.clone(), payload));
         self.share.pending_pins.insert(id, (peer.ip, pin));
-        self.share.banner = Some((
-            format!("Connecting to {} and verifying code…", peer.host),
-            false,
-        ));
+        let said = format!("Connecting to {} and verifying code…", peer.host);
+        self.share.waiting_banner = Some((id, said.clone()));
+        self.share.banner = Some((said, false));
         self.share.transfers.insert(
             0,
             ShareTransfer {

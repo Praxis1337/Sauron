@@ -300,6 +300,18 @@ fn remove_legacy_entries(home: &Path) {
     }
 }
 
+/// Whether the login entry was turned off in the desktop's own settings
+/// (GNOME's Startup Applications).
+pub fn turned_off(home: &Path) -> bool {
+    fs::read_to_string(autostart_path(home)).is_ok_and(|entry| says_off(&entry))
+}
+
+fn says_off(entry: &str) -> bool {
+    entry
+        .lines()
+        .any(|l| matches!(l.trim(), "X-GNOME-Autostart-enabled=false" | "Hidden=true"))
+}
+
 /// Make a released Sauron part of the desktop: listed in GNOME's apps
 /// (pointing at this program file, refreshed each start in case it moved),
 /// started at login if `start_at_login`, and pinned to the favourites when
@@ -418,5 +430,13 @@ mod tests {
         }
         assert!(target.is_file());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn turned_off_in_gnomes_startup_applications_is_noticed() {
+        let on = autostart_entry(Path::new("/opt/sauron")).unwrap();
+        assert!(!says_off(&on));
+        assert!(says_off(&on.replace("enabled=true", "enabled=false")));
+        assert!(says_off(&format!("{on}Hidden=true\n")));
     }
 }

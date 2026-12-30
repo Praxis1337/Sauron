@@ -12,6 +12,7 @@ use cosmic_text::{
 use iced::Color;
 use std::f32::consts::TAU;
 use tiny_skia::{FillRule, LineCap, Mask, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use unicode_segmentation::UnicodeSegmentation;
 
 pub struct Fonts {
     system: FontSystem,
@@ -547,6 +548,13 @@ pub(super) fn wrap(c: &mut Canvas, s: &str, px: u8, most: f32, lines: usize) -> 
         }
         let mut line = words[i].to_owned();
         i += 1;
+        // A word wider than the line (a link, text with no spaces) goes on
+        // over the next ones.
+        while c.width(&line, px) > most && out.len() + 1 < lines {
+            let (head, rest) = split_at_width(c, &line, px, most);
+            out.push(head);
+            line = rest;
+        }
         while i < words.len() {
             let next = format!("{line} {}", words[i]);
             if c.width(&next, px) > most {
@@ -555,9 +563,56 @@ pub(super) fn wrap(c: &mut Canvas, s: &str, px: u8, most: f32, lines: usize) -> 
             line = next;
             i += 1;
         }
+        if out.len() + 1 == lines {
+            // A long word came this far: with all that's left, cut.
+            for word in &words[i..] {
+                line = format!("{line} {word}");
+            }
+            i = words.len();
+        }
         out.push(fit(c, &line, px, most));
     }
+    // Each line is laid out on its own: those of a message read from right
+    // to left all are, whatever word they start with.
+    if right_to_left(s) {
+        for line in out.iter_mut().skip(1).filter(|l| !right_to_left(l)) {
+            line.insert(0, '\u{200f}');
+        }
+    }
     out
+}
+
+/// An app's name and how long ago, at most `most` wide: a name too long is
+/// cut, never the time.
+pub(super) fn app_ago(g: &mut Canvas, app: &str, ago: &str, most: f32) -> String {
+    let when = format!(" · {ago}");
+    let left = most - g.width(&when, 12);
+    format!("{}{when}", fit(g, app, 12, left))
+}
+
+/// `s` split at the last letter that fits in `most` pixels; at least one.
+/// An accent or a joined emoji stays whole.
+fn split_at_width(g: &mut Canvas, s: &str, px: u8, most: f32) -> (String, String) {
+    let chars: Vec<&str> = s.graphemes(true).collect();
+    let (mut lo, mut hi) = (1, chars.len().max(1));
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let t = chars[..mid].concat();
+        if g.width(&t, px) <= most {
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
+    }
+    (chars[..lo].concat(), chars[lo..].concat())
+}
+
+/// Whether `s` is read from right to left: its first letter with a
+/// direction is Hebrew, Arabic or alike.
+fn right_to_left(s: &str) -> bool {
+    s.chars().find(|c| c.is_alphabetic()).is_some_and(
+        |c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}'),
+    )
 }
 
 /// `s` cut to fit `most` pixels, with "…" when it was too long.
@@ -675,5 +730,83 @@ mod tests {
         let round = fill(&round_path(5., 5., 300., 28., 14.).unwrap());
         let off = pill.data().iter().zip(round.data());
         assert!(off.into_iter().all(|(a, b)| a.abs_diff(*b) <= 2));
+    }
+
+    #[test]
+    fn a_long_word_is_carried_on() {
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut fonts, 1, 1);
+        let link = "https://discord.com/channels/123456789012345678/987654321098765432";
+        let chinese = "\u{4f60}\u{597d}\u{4eca}\u{5929}\u{4e0b}\u{5348}".repeat(8);
+        let mut whole = Vec::new();
+        for s in [link, chinese.as_str()] {
+            let lines = wrap(&mut c, s, 12, 251., 40);
+            assert!(lines.iter().all(|l| c.width(l, 12) <= 251.));
+            whole.push(lines.concat() == s);
+        }
+        assert_eq!(whole, [true, true]);
+    }
+
+    #[test]
+    fn a_wrapped_arabic_message_reads_one_way() {
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut fonts, 1, 1);
+        let body =
+            "\u{645}\u{631}\u{62d}\u{628}\u{627} Sauron \u{627}\u{644}\u{64a}\u{648}\u{645} "
+                .repeat(15);
+        let lines = wrap(&mut c, &body, 12, 251., 40);
+        let rtl: Vec<bool> = lines
+            .iter()
+            .map(|line| {
+                let key = c.shaped(line, 12);
+                let run = c.fonts.shaped[&key].0.layout_runs().next().map(|r| r.rtl);
+                run.unwrap()
+            })
+            .collect();
+        assert!(rtl.iter().all(|r| *r), "{rtl:?}");
+    }
+
+    #[test]
+    fn nothing_after_a_long_word_goes_missing() {
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut fonts, 1, 1);
+        let long = "x".repeat(60);
+        let lines = wrap(
+            &mut c,
+            &format!("{long} then this is what matters"),
+            12,
+            251.,
+            2,
+        );
+        assert_eq!(lines.len(), 2);
+        let all = lines.join(" ");
+        assert!(
+            all.contains("then this") || all.ends_with('\u{2026}'),
+            "{all}"
+        );
+        // A family, joined, is one letter.
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        let lines = wrap(&mut c, &family.repeat(30), 12, 251., 40);
+        assert!(
+            lines.iter().all(|l| l.starts_with('\u{1f468}')),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_long_name_is_cut_never_the_time() {
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut fonts, 1, 1);
+        for app in [
+            "Zen",
+            "Visual Studio Code Insiders",
+            "NVIDIA X Server Settings",
+        ] {
+            let said = app_ago(&mut c, app, "59m", 130.);
+            assert!(
+                said.ends_with(" · 59m") && c.width(&said, 12) <= 130.,
+                "{said}"
+            );
+        }
     }
 }

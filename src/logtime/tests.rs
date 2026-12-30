@@ -663,6 +663,11 @@ fn calendar_and_previous_week_keep_older_sessions_across_new_year() {
     let start = compute_snapshot(&records, None, at(2027, 1, 1), PathBuf::new(), None);
     assert_eq!(start.timelines[13].segments.len(), 3);
     assert_eq!(start.timelines[13].active_secs, 6300);
+    // All of last month there's room for, not only its last two weeks.
+    let later = compute_snapshot(&records, None, at(2026, 12, 31), PathBuf::new(), None);
+    assert_eq!(later.timelines[12].active_secs, 6300);
+    let tenth = compute_snapshot(&records, None, at(2027, 1, 10), PathBuf::new(), None);
+    assert_eq!(tenth.timelines[22].active_secs, 6300);
     assert_eq!(start.month_secs, 0);
 }
 
@@ -942,4 +947,41 @@ fn time_asleep_is_not_active_without_the_campus_lock_file() {
     assert!(!slept(&(0, at, booted), &after(2, 0)));
     assert!(!slept(&(0, at, booted), &after(60, 0)), "only slow");
     assert!(slept(&(0, at, booted), &after(2, 28_800)));
+}
+
+/// Sauron restarted after the correction.
+#[test]
+fn a_corrected_clock_corrects_the_session_on_restart() {
+    let tmp = temp_dir("clock-restart");
+    let store = Store::open(&tmp).unwrap();
+    let at = Local::now().date_naive().and_hms_opt(12, 0, 0).unwrap();
+    let now = Local
+        .from_local_datetime(&at)
+        .earliest()
+        .unwrap()
+        .timestamp();
+    let none = Path::new("/nonexistent");
+    // The clock an hour ahead; then right, a minute later.
+    let mut probe = probed(now);
+    probe.login_at = now + 3600 - 60;
+    open_session(&store, &probe, "me", now + 3600, Stop::default(), none).unwrap();
+    probe.login_at = now - 60;
+    let rec = open_session(&store, &probe, "me", now + 60, Stop::default(), none).unwrap();
+    let snap = compute_snapshot(&[], Some(&rec), now + 1800, PathBuf::new(), None);
+    assert!((1850..=1870).contains(&snap.today_secs));
+    let _ = fs::remove_dir_all(&tmp);
+    assert!((rec.login_at - probe.login_at).abs() <= 10);
+}
+
+#[test]
+fn a_clock_moved_between_two_looks_is_noticed() {
+    use super::watcher::stepped;
+    use std::time::{Duration, Instant};
+    let at = |wall: i64, booted: u64| (wall, Instant::now(), Duration::from_secs(booted));
+    let was = at(1_000_000, 500);
+    // An hour's sleep, or a clock a little off, isn't a correction.
+    assert_eq!(stepped(&was, &at(1_003_600, 4_100)), 0);
+    assert_eq!(stepped(&was, &at(1_000_013, 510)), 0);
+    assert_eq!(stepped(&was, &at(1_000_010 - 3600, 510)), -3600);
+    assert_eq!(stepped(&was, &at(1_000_010 + 3600, 510)), 3600);
 }

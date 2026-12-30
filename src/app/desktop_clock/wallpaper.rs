@@ -210,7 +210,7 @@ fn settings_with(size: (u32, u32), run: impl Fn(&[&str]) -> super::Ran) -> Optio
     };
     let get = |key: &str| {
         ask("org.gnome.desktop.background", key)
-            .map(|o| o.trim().trim_matches('\'').to_owned())
+            .map(|o| unquoted(o.trim()))
             .unwrap_or_default()
     };
     let dark =
@@ -230,6 +230,24 @@ fn settings_with(size: (u32, u32), run: impl Fn(&[&str]) -> super::Ran) -> Optio
         size,
     };
     answered.get().then_some(source)
+}
+
+/// A string as gsettings prints it, without its quotes: single ones, or
+/// double when it holds an apostrophe; a quote or backslash inside has a
+/// backslash before it.
+fn unquoted(said: &str) -> String {
+    let inner = ['\'', '"']
+        .iter()
+        .find_map(|q| said.strip_prefix(*q)?.strip_suffix(*q))
+        .unwrap_or(said);
+    let (mut out, mut chars) = (String::with_capacity(inner.len()), inner.chars());
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.extend(chars.next()),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// The file a wallpaper setting names: GNOME writes a `file://` address,
@@ -949,5 +967,28 @@ mod tests {
         let fitted = fit_wallpaper(file.to_str().unwrap(), "zoom", "#102030", (30, 30));
         std::fs::remove_file(file).unwrap();
         assert_eq!(shown(&fitted)(15, 15), [255, 0, 0]);
+    }
+
+    #[test]
+    fn a_wallpaper_with_an_apostrophe_shows() {
+        use crate::app::desktop_clock::Ran;
+        let answers = |args: &[&str]| match args[2] {
+            "picture-uri" | "picture-uri-dark" => {
+                Ran::Done("\"file:///tmp/John's%20photo.jpg\"\n".into())
+            }
+            "picture-options" => Ran::Done("'zoom'\n".into()),
+            _ => Ran::Done("'#102030'\n".into()),
+        };
+        let named = std::cell::RefCell::new(None);
+        let decode = |p: &std::path::Path| {
+            *named.borrow_mut() = Some(p.to_owned());
+            Some(image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 36)))
+        };
+        let read = desk_with((16, 4), None, answers, decode);
+        assert!(matches!(read, Desk::Read(_, Some(_))), "no picture");
+        assert_eq!(
+            named.borrow().as_deref(),
+            Some(std::path::Path::new("/tmp/John's photo.jpg"))
+        );
     }
 }

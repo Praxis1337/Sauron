@@ -78,6 +78,14 @@ impl AuditLogger {
     }
 
     pub fn log_event(&self, event: &str, detail: &str) -> Result<(), AuditError> {
+        self.log_events(&[(event, detail)])
+    }
+
+    /// Several events at once, waiting for the disk only once.
+    pub fn log_events<S: AsRef<str>>(&self, events: &[(S, S)]) -> Result<(), AuditError> {
+        if events.is_empty() {
+            return Ok(());
+        }
         if self.log_path.as_os_str().is_empty() || self.log_path.file_name().is_none() {
             return Err(AuditError::InvalidPath(self.log_path.clone()));
         }
@@ -88,10 +96,15 @@ impl AuditLogger {
             return Err(AuditError::InvalidPath(self.log_path.clone()));
         }
 
-        let clean_event = sanitize_field(event);
-        let clean_detail = sanitize_field(detail);
         let ts = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
-        let line = format!("[{ts}] {clean_event}: {clean_detail}\n");
+        let mut line = String::new();
+        for (event, detail) in events {
+            let (event, detail) = (
+                sanitize_field(event.as_ref()),
+                sanitize_field(detail.as_ref()),
+            );
+            line.push_str(&format!("[{ts}] {event}: {detail}\n"));
+        }
 
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let dir_file = ensure_secure_parent_dir(parent)?;
@@ -498,5 +511,28 @@ mod tests {
         let logger = AuditLogger::new(log_path.clone());
         logger.log_event("TEST", "under symlinked mount").unwrap();
         assert!(log_path.exists());
+    }
+
+    #[test]
+    fn several_events_at_once_are_logged_as_one_by_one() {
+        let tmp = TestDir::new("audit_together");
+        let read = |name: &str, log: &dyn Fn(&AuditLogger)| {
+            let path = tmp.path.join("logs").join(name);
+            log(&AuditLogger::new(path.clone()));
+            let text = fs::read_to_string(path).unwrap_or_default();
+            // Without their times.
+            let lines = text
+                .lines()
+                .map(|l| l.split_once("] ").unwrap().1.to_owned());
+            lines.collect::<Vec<_>>()
+        };
+        let events = [("a", "one"), ("b", "two\nlines"), ("a", "three")];
+        let alone = read("alone.log", &|l| {
+            events.iter().for_each(|(e, d)| l.log_event(e, d).unwrap())
+        });
+        let together = read("together.log", &|l| l.log_events(&events).unwrap());
+        assert_eq!(alone.len(), 3);
+        assert_eq!(together, alone);
+        assert!(read("none.log", &|l| l.log_events::<&str>(&[]).unwrap()).is_empty());
     }
 }

@@ -125,20 +125,70 @@ impl App {
         f.tasks_dirty = Some(Instant::now());
     }
 
-    /// The new card's title is done: without one the card goes away, else
-    /// it's a task like the others.
-    fn finish_new_card(&mut self) {
+    /// The new card's title is done: without one the first words typed under
+    /// it name it, and with nothing typed at all the card goes away.
+    pub(super) fn finish_new_card(&mut self) {
         let Some(id) = self.focus.inline_editing.take() else {
             return;
         };
         let f = &mut self.focus;
-        let title = f.task(id).map(|t| t.title.clone()).unwrap_or_default();
+        let mut title = f.task(id).map(|t| t.title.clone()).unwrap_or_default();
         if title.is_empty() {
-            self.drop_new_card(id);
-            return;
+            let Some(words) = f.task(id).and_then(first_words) else {
+                self.drop_new_card(id);
+                return;
+            };
+            title = words;
+            if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
+                t.title.clone_from(&title);
+            }
+            if let Some(d) = f.task_editor.as_mut().filter(|d| d.id == id) {
+                d.title.clone_from(&title);
+                d.error.clear();
+            }
         }
         if let Some(d) = f.task_editor.as_mut().filter(|d| d.id == id) {
             d.title_was = title;
+        }
+    }
+
+    /// The links in `Tasks.md` follow a note or folder renamed too, as they do
+    /// in Obsidian.
+    pub(super) fn focus_relink_tasks(&mut self, rewrite: impl Fn(&str) -> String) {
+        if self.tasks_paused() {
+            return;
+        }
+        let f = &mut self.focus;
+        let mut changed = false;
+        let mut put = |text: &mut String| {
+            let new = rewrite(text);
+            changed |= new != *text;
+            *text = new;
+        };
+        for t in &mut f.tasks {
+            put(&mut t.title);
+            put(&mut t.description);
+            t.steps.iter_mut().for_each(|(s, _)| put(s));
+            t.extra.iter_mut().for_each(|(_, s)| put(s));
+        }
+        let own = &mut f.own_text;
+        own.before.iter_mut().for_each(&mut put);
+        own.intro.iter_mut().for_each(&mut put);
+        own.lines.iter_mut().for_each(|l| put(&mut l.text));
+        f.archive.iter_mut().for_each(&mut put);
+        if let Some(d) = f.task_editor.as_mut() {
+            put(&mut d.title);
+            put(&mut d.title_was);
+            put(&mut d.new_step);
+            d.steps.iter_mut().for_each(|(s, _)| put(s));
+            let was = d.description.clone();
+            put(&mut d.description);
+            if d.description != was {
+                d.desc_editor = text_editor::Content::with_text(&d.description);
+            }
+        }
+        if changed {
+            f.tasks_dirty = Some(Instant::now());
         }
     }
 
@@ -405,6 +455,7 @@ impl App {
                     spent: 0,
                     steps: Vec::new(),
                     extra: Vec::new(),
+                    deeper: Vec::new(),
                 };
                 f.moved.insert(id, Instant::now());
                 f.tasks.insert(0, task.clone());
@@ -743,6 +794,13 @@ impl App {
     }
 }
 
+/// The first line typed under a task's title.
+pub(super) fn first_words(t: &Task) -> Option<String> {
+    let steps = t.steps.iter().map(|(s, _)| s.as_str());
+    let mut lines = t.description.lines().chain(steps).map(str::trim);
+    lines.find(|l| !l.is_empty()).map(str::to_owned)
+}
+
 /// The task's steps as the editor has them, plus the step still being typed
 /// (shown on the card already), keeping a tick it got meanwhile.
 pub(super) fn synced_steps(draft: &TaskDraft, current: &[(String, bool)]) -> Vec<(String, bool)> {
@@ -770,5 +828,6 @@ pub(in crate::app) fn welcome_task() -> Task {
             ("Tick this task when you're done".into(), false),
         ],
         extra: Vec::new(),
+        deeper: Vec::new(),
     }
 }

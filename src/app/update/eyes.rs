@@ -20,6 +20,9 @@ use std::time::Instant;
 pub struct EyesState {
     pub overlay: OverlayHandle,
     pub timer: BreakTimer,
+    /// The last tick, by the clock that stops while the computer sleeps and
+    /// by the one that doesn't.
+    pub ticked: Option<(Instant, std::time::Duration)>,
     /// A break window (or the note before it) is open: never open a second
     /// one (postponing or turning reminders off while it's up doesn't close it).
     pub popup_open: bool,
@@ -50,6 +53,7 @@ impl EyesState {
         Self {
             overlay,
             timer: BreakTimer::new(cfg.interval_mins, Instant::now()),
+            ticked: None,
             popup_open: false,
             // How it looks is known once the page opens.
             looks: Settling::new(Look::default()),
@@ -164,6 +168,17 @@ impl App {
                 return self.update(Msg::EyeWarningClosed(Ok(WarningChoice::Start)));
             }
             return Task::none();
+        }
+        // Asleep a while, the eyes had their rest: it starts over.
+        let booted = sauron::face::session::since_boot();
+        let last = self.eyes.ticked.replace((now, booted));
+        let slept = last.is_some_and(|(at, was)| {
+            let away = booted.saturating_sub(was);
+            let asleep = away.saturating_sub(now.saturating_duration_since(at));
+            asleep.as_secs() >= u64::from(sauron::eye_comfort::BREAK_DURATION_SECS)
+        });
+        if slept && !self.eyes.timer.break_active {
+            self.eyes.timer.reset(now);
         }
         let due = self.eyes.timer.advance(now, enabled, locked);
         if due {

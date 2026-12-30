@@ -52,7 +52,7 @@ pub fn program_name(argv0: &std::ffi::OsStr) -> &'static str {
 
 pub fn version_text() -> String {
     let argv0 = std::env::args_os().next().unwrap_or_default();
-    format!("{} {}", program_name(&argv0), env!("CARGO_PKG_VERSION"))
+    format!("{} {}", program_name(&argv0), crate::updates::installed())
 }
 
 pub fn usage_text() -> &'static str {

@@ -1,10 +1,14 @@
 //! Notes and folders: loading them, checking names and paths, and making,
 //! renaming or removing them.
 use super::{
-    files::{inside, read_text},
+    files::{inside, read_text, several_at_once},
     join_path, Revision, FORBIDDEN, MAX_DEPTH, MAX_NAME_CHARS, TASKS_NOTE,
 };
-use std::{fs, io, path::Path, time::SystemTime};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 /// One note: a `.md` file in the Focus folder, or in a folder inside it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -90,12 +94,15 @@ pub fn find_note(notes: &[Note], target: &str) -> Option<usize> {
     let target = target.trim().trim_end_matches(".md");
     notes
         .iter()
-        .position(|n| n.path().eq_ignore_ascii_case(target))
-        .or_else(|| {
-            notes
-                .iter()
-                .position(|n| n.name.eq_ignore_ascii_case(target))
-        })
+        .position(|n| same_name(&n.path(), target))
+        .or_else(|| notes.iter().position(|n| same_name(&n.name, target)))
+}
+
+/// Whether two names are one, whatever the case of their letters, accented
+/// ones too.
+pub fn same_name(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+        || !(a.is_ascii() && b.is_ascii()) && a.to_lowercase() == b.to_lowercase()
 }
 
 /// Every folder notes are in (including parent folders that only hold
@@ -182,7 +189,7 @@ pub fn folder_move_problem(
     }
     let taken = existing_folders
         .iter()
-        .any(|f| f.eq_ignore_ascii_case(new) && !f.eq_ignore_ascii_case(old));
+        .any(|f| same_name(f, new) && !same_name(f, old));
     if taken {
         return Some("Another folder has that name.");
     }
@@ -211,13 +218,36 @@ pub fn ancestor_folders(folder: &str) -> Vec<&str> {
 /// `.obsidian` and `.trash`), the most recently changed first.
 pub fn load_notes(dir: &Path) -> io::Result<Vec<Note>> {
     fs::create_dir_all(dir)?;
-    let mut notes = Vec::new();
-    load_into(dir, "", 0, &mut notes)?;
+    let mut found = Vec::new();
+    find_notes(dir, "", 0, &mut found)?;
+    let mut notes = several_at_once(found, read_note);
     notes.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.name.cmp(&b.name)));
     Ok(notes)
 }
 
-fn load_into(dir: &Path, folder: &str, depth: usize, notes: &mut Vec<Note>) -> io::Result<()> {
+/// A note's file, its folder and its name.
+type Found = (PathBuf, String, String);
+
+fn read_note((path, folder, name): Found) -> Note {
+    let (text, read_only) = match read_text(&path) {
+        Ok(text) => (text, false),
+        Err(_) => (String::new(), true),
+    };
+    Note {
+        revision: if read_only {
+            Revision::Unreadable
+        } else {
+            Revision::of(&text)
+        },
+        name,
+        folder,
+        text,
+        modified: fs::symlink_metadata(&path).and_then(|m| m.modified()).ok(),
+        read_only,
+    }
+}
+
+fn find_notes(dir: &Path, folder: &str, depth: usize, found: &mut Vec<Found>) -> io::Result<()> {
     for e in fs::read_dir(dir)? {
         let e = e?;
         let path = e.path();
@@ -240,7 +270,7 @@ fn load_into(dir: &Path, folder: &str, depth: usize, notes: &mut Vec<Note>) -> i
             if depth < MAX_DEPTH {
                 let inner = join_path(folder, file);
                 // A folder that can't be read is left out, not an error.
-                let _ = load_into(&path, &inner, depth + 1, notes);
+                let _ = find_notes(&path, &inner, depth + 1, found);
             }
             continue;
         }
@@ -250,22 +280,8 @@ fn load_into(dir: &Path, folder: &str, depth: usize, notes: &mut Vec<Note>) -> i
         if !kind.is_file() || (folder.is_empty() && name == TASKS_NOTE) {
             continue;
         }
-        let (text, read_only) = match read_text(&path) {
-            Ok(text) => (text, false),
-            Err(_) => (String::new(), true),
-        };
-        notes.push(Note {
-            revision: if read_only {
-                Revision::Unreadable
-            } else {
-                Revision::of(&text)
-            },
-            name: name.to_string(),
-            folder: folder.to_string(),
-            text,
-            modified: e.metadata().and_then(|m| m.modified()).ok(),
-            read_only,
-        });
+        let name = name.to_string();
+        found.push((path, folder.to_string(), name));
     }
     Ok(())
 }
@@ -363,7 +379,7 @@ pub fn rename_folder(dir: &Path, old: &str, new: &str) -> io::Result<()> {
 
 /// A name for a new note that no note has yet ("Untitled", "Untitled 2"…).
 pub fn new_note_name(notes: &[Note]) -> String {
-    let taken = |n: &str| notes.iter().any(|x| x.name.eq_ignore_ascii_case(n));
+    let taken = |n: &str| notes.iter().any(|x| same_name(&x.name, n));
     if !taken("Untitled") {
         return "Untitled".into();
     }
@@ -402,8 +418,7 @@ pub fn path_problem(
     }
     let candidate = join_path(folder, n);
     let taken = notes.iter().any(|x| {
-        x.path().eq_ignore_ascii_case(&candidate)
-            && current_path.is_none_or(|c| !c.eq_ignore_ascii_case(&x.path()))
+        same_name(&x.path(), &candidate) && current_path.is_none_or(|c| !same_name(c, &x.path()))
     });
     if taken {
         return Some("Another note has that name.");

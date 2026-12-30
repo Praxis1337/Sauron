@@ -1,5 +1,6 @@
 //! Moves to the local disk that were interrupted, and their notes.
 use super::*;
+use crate::vault::overlay::moves::{no_longer_untouched, set_aside};
 
 /// Notes are on people's disks, and other versions read them: their names
 /// and what they hold never change. Written out here on purpose.
@@ -245,7 +246,9 @@ fn live_a_move_cut_short_says_where_the_files_are_until_its_finished() {
     let project = new_project(&p);
     // Something written into the emptied folder keeps the files from being
     // put back, as a session that ends there does.
-    let mend = break_gocryptfs(&p, &format!("touch '{}'", project.join("x").display()));
+    let (dir, x) = (project.display(), project.join("x"));
+    let write = format!("chmod 700 '{dir}'; touch '{}'", x.display());
+    let mend = break_gocryptfs(&p, &write);
     import(&p, &project, "test", backup::Plan::MoveFirst).unwrap_err();
     mend();
     fs::remove_file(project.join("x")).unwrap();
@@ -302,4 +305,277 @@ fn live_removing_encryption_drops_the_note_of_a_move_stopped_at_its_very_end() {
     assert_eq!(fs::read(kept.join("work")).unwrap(), b"work");
     assert_eq!(unfinished_moves(&p, &[]), []);
     remove_home(&p);
+}
+
+/// Another program at work: `then` is done right after this thread's `nth`
+/// comparison, until what this returns is dropped.
+pub(super) fn after_comparison(nth: usize, then: impl FnOnce() + 'static) -> impl Drop {
+    struct Over;
+    impl Drop for Over {
+        fn drop(&mut self) {
+            sync::AFTER_COMPARING.set(None);
+        }
+    }
+    let (mut count, mut then) = (0, Some(then));
+    sync::AFTER_COMPARING.set(Some(Box::new(move || {
+        count += 1;
+        if count == nth {
+            then.take().unwrap()();
+        }
+    })));
+    Over
+}
+
+fn backups(p: &AppPaths) -> usize {
+    fs::read_dir(p.local_disk.join("sauron-backups")).map_or(0, |d| d.count())
+}
+
+/// Its files are in it, and nothing of the move is left anywhere.
+fn untouched(p: &AppPaths, project: &Path) {
+    assert_eq!(fs::read(project.join("draft")).unwrap(), b"draft");
+    assert_eq!(mode(project), 0o755);
+    assert!(!move_journal(p, project).exists() && !backup(project).exists());
+    assert_eq!(backups(p), 0);
+}
+
+#[test]
+fn what_is_saved_while_a_move_is_checked_stops_it() {
+    let p = plain_home("late");
+    let project = new_project(&p);
+    let (new, old) = (project.join("late"), project.join("work"));
+    let over = after_comparison(1, move || {
+        fs::write(new, b"late").unwrap();
+        fs::write(old, b"newer").unwrap();
+    });
+    let error = import(&p, &project, "test", backup::Plan::MoveFirst).unwrap_err();
+    drop(over);
+    assert!(error.contains("isn't encrypted yet"), "{error}");
+    assert_eq!(fs::read(project.join("late")).unwrap(), b"late");
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"newer");
+    untouched(&p, &project);
+    fs::remove_dir_all(&p.home_dir).unwrap();
+}
+
+#[test]
+fn a_program_that_opened_the_folder_meanwhile_stops_a_move() {
+    let p = plain_home("inside");
+    let project = new_project(&p);
+    let inside = project.clone();
+    let (tell, told) = std::sync::mpsc::channel();
+    let over = after_comparison(1, move || {
+        let mut sleep = std::process::Command::new("sleep");
+        tell.send(sleep.arg("60").current_dir(inside).spawn().unwrap())
+            .unwrap();
+    });
+    let error = import(&p, &project, "test", backup::Plan::MoveFirst).unwrap_err();
+    drop(over);
+    let mut sleep = told.recv().unwrap();
+    sleep.kill().unwrap();
+    sleep.wait().unwrap();
+    assert!(error.contains("Close the programs"), "{error}");
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"work");
+    untouched(&p, &project);
+    fs::remove_dir_all(&p.home_dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_nothing_can_be_saved_into_a_folder_once_its_last_check_began() {
+    let (p, ..) = live_pair("shut");
+    let project = new_project(&p);
+    let new = project.join("late");
+    let (tell, told) = std::sync::mpsc::channel();
+    let over = after_comparison(2, move || {
+        tell.send(fs::write(new, b"late").map_err(|e| e.kind()))
+            .unwrap()
+    });
+    import(&p, &project, "test", backup::Plan::MoveFirst).unwrap();
+    drop(over);
+    assert_eq!(told.recv(), Ok(Err(io::ErrorKind::PermissionDenied)));
+    assert!(!backup(&project).exists() && !move_journal(&p, &project).exists());
+    let one = [project.clone()];
+    crate::vault::unlock_only(&p, &one, test_pass(), None).unwrap();
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"work");
+    lock_everything(&p).unwrap();
+    let _ = guard(&project, false);
+    remove_home(&p);
+}
+
+/// A noted move of ~/Project, as it's left when it stops with the original
+/// set aside.
+fn stopped_aside(p: &AppPaths) -> (PathBuf, PathBuf, PathBuf) {
+    let project = new_project(p);
+    let kept = backup::to_local_disk(p, &project, &project).unwrap();
+    note_move(p, &project, &kept).unwrap();
+    let aside = set_aside(&project).unwrap().unwrap();
+    assert!(closed(&project));
+    assert_eq!(mode(&aside), 0o755);
+    (project, kept, aside)
+}
+
+#[test]
+fn an_original_left_aside_is_back_the_next_time_sauron_starts() {
+    let p = plain_home("aside");
+    let (project, _, aside) = stopped_aside(&p);
+    // A change its backup doesn't have.
+    fs::write(aside.join("work"), b"newer").unwrap();
+    seal_left_open(&p);
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"newer");
+    assert_eq!(mode(&project), 0o755);
+    assert!(!backup(&project).exists());
+    assert!(!unfinished_moves(&p, &[])[0].emptied);
+    // Not while another job has the vault: it's aside on purpose.
+    set_aside(&project).unwrap();
+    let lock = operation_lock(&p).unwrap();
+    seal_left_open(&p);
+    assert!(closed(&project));
+    drop(lock);
+    // Nor over files that are there: both are kept.
+    guard(&project, false).unwrap();
+    fs::write(project.join("mine"), b"mine").unwrap();
+    let error = tidy_move(&p, &project).unwrap_err();
+    assert!(error.contains(aside.to_str().unwrap()), "{error}");
+    assert_eq!(fs::read(project.join("mine")).unwrap(), b"mine");
+    assert_eq!(fs::read(aside.join("work")).unwrap(), b"newer");
+    fs::remove_dir_all(&p.home_dir).unwrap();
+}
+
+#[test]
+fn a_checked_original_half_deleted_goes_only_while_its_backup_is_whole() {
+    for whole in [true, false] {
+        let p = plain_home("half-gone");
+        let (project, kept, aside) = stopped_aside(&p);
+        fs::rename(&aside, backup(&project).join("checked")).unwrap();
+        fs::remove_file(backup(&project).join("checked/draft")).unwrap();
+        if !whole {
+            fs::remove_file(kept.join("work")).unwrap();
+        }
+        tidy_move(&p, &project).unwrap();
+        assert_eq!(project.join("work").exists(), !whole);
+        assert!(!closed(&project) && !backup(&project).exists());
+        assert!(move_journal(&p, &project).exists());
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+}
+
+#[test]
+fn erasing_the_vault_puts_back_an_original_left_aside() {
+    let p = plain_home("erase-aside");
+    let (project, ..) = stopped_aside(&p);
+    undo_moves(&p).unwrap();
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"work");
+    assert!(!backup(&project).exists());
+    fs::remove_dir_all(&p.home_dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_a_move_stopped_with_the_original_aside_finishes_with_its_last_changes() {
+    for half_deleted in [false, true] {
+        let (p, ..) = live_pair("aside");
+        let (project, _, aside) = stopped_aside(&p);
+        if half_deleted {
+            fs::rename(&aside, backup(&project).join("checked")).unwrap();
+            fs::remove_file(backup(&project).join("checked/work")).unwrap();
+        } else {
+            fs::write(aside.join("work"), b"newer").unwrap();
+            let later = SystemTime::now() + std::time::Duration::from_secs(60);
+            let work = File::options().write(true).open(aside.join("work"));
+            work.unwrap().set_modified(later).unwrap();
+        }
+        let one = std::slice::from_ref(&project);
+        crate::vault::add_folders(&p, one, test_pass(), None, false).unwrap();
+        let expected: &[u8] = if half_deleted { b"work" } else { b"newer" };
+        assert_eq!(fs::read(project.join("work")).unwrap(), expected);
+        assert_eq!(fs::read(project.join("draft")).unwrap(), b"draft");
+        assert!(!move_journal(&p, &project).exists());
+        lock_everything(&p).unwrap();
+        let _ = guard(&project, false);
+        remove_home(&p);
+    }
+}
+
+/// A move of ~/Project stopped during its comparison, and the folder used
+/// since: one file has another name, one other words.
+fn stopped_then_used(p: &AppPaths) -> (PathBuf, PathBuf) {
+    let project = new_project(p);
+    let copied = backup::copy_to_local_disk(p, &project, &project).unwrap();
+    let kept = keep_noted(p, &project, copied).unwrap();
+    set_aside(&project).unwrap();
+    seal_left_open(p);
+    fs::rename(project.join("draft"), project.join("final")).unwrap();
+    fs::write(project.join("work"), b"newer").unwrap();
+    (project, kept)
+}
+
+#[test]
+fn a_copy_nobody_needs_can_be_deleted_whatever_changed_since() {
+    let p = plain_home("unneeded");
+    let (project, kept) = stopped_then_used(&p);
+    delete_backup(&p, &project, "").unwrap();
+    assert!(!kept.exists() && !move_journal(&p, &project).exists());
+    assert_eq!(fs::read(project.join("final")).unwrap(), b"draft");
+    fs::remove_dir_all(&p.home_dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_a_folder_used_after_a_stopped_comparison_is_encrypted_as_it_is_now() {
+    for copy_gone in [false, true] {
+        let (p, ..) = live_pair("used-since");
+        let (project, kept) = stopped_then_used(&p);
+        if copy_gone {
+            fs::remove_dir_all(&kept).unwrap();
+        }
+        let one = [project.clone()];
+        crate::vault::add_folders(&p, &one, test_pass(), None, false).unwrap();
+        assert_eq!(kept.exists(), !copy_gone);
+        assert!(!move_journal(&p, &project).exists());
+        assert_eq!(fs::read(project.join("work")).unwrap(), b"newer");
+        assert_eq!(fs::read(project.join("final")).unwrap(), b"draft");
+        assert!(!project.join("draft").exists());
+        lock_everything(&p).unwrap();
+        let _ = guard(&project, false);
+        remove_home(&p);
+    }
+}
+
+#[test]
+fn once_anything_was_deleted_the_backup_is_needed_again() {
+    let p = plain_home("needed");
+    let (project, kept) = stopped_then_used(&p);
+    no_longer_untouched(&p, &project).unwrap();
+    assert!(delete_backup(&p, &project, "").is_err());
+    fs::remove_dir_all(&kept).unwrap();
+    assert!(pending_backup(&p, &project).is_err());
+    fs::remove_dir_all(&p.home_dir).unwrap();
+}
+
+/// Files put in the folder while its original was still aside: neither the
+/// backup nor the original goes until they're out of the way.
+#[test]
+fn an_original_still_aside_keeps_its_backup() {
+    let p = plain_home("still-aside");
+    let project = new_project(&p);
+    let copied = backup::copy_to_local_disk(&p, &project, &project).unwrap();
+    let kept = keep_noted(&p, &project, copied).unwrap();
+    let aside = set_aside(&project).unwrap().unwrap();
+    fs::remove_dir(&project).unwrap();
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("new"), b"new").unwrap();
+    seal_left_open(&p);
+    let error = delete_backup(&p, &project, "").unwrap_err();
+    assert!(error.contains("Files appeared"), "{error}");
+    assert!(kept.join("work").is_file());
+    // Nor is it deleted by encrypting, with its note gone.
+    fs::remove_dir_all(move_journal(&p, &project)).unwrap();
+    for plan in [backup::Plan::NoBackup, backup::Plan::BackupAfter] {
+        let error = sync::import(&p, &project, "test", plan).unwrap_err();
+        assert!(error.contains("Files appeared"), "{error}");
+    }
+    assert!(aside.join("work").is_file());
+    fs::remove_file(project.join("new")).unwrap();
+    super::super::moves::put_back(&project).unwrap();
+    assert!(project.join("work").is_file());
+    fs::remove_dir_all(&p.home_dir).unwrap();
 }

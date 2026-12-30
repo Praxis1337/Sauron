@@ -18,6 +18,9 @@ new-sidebar = []
 [dependencies]
 # GPU rendering (wgpu) on X11, with the tiny-skia software renderer as the fallback.
 iced = { version = "=0.14.0", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "x11", "tokio", "advanced", "canvas", "image-without-codecs", "linux-theme-detection"] }
+# Where a word may be split: never inside an accented letter or an emoji.
+# Already pulled in by iced's text, so it adds no new crates.
+unicode-segmentation = "1"
 # Decodes, center-crops, and rounds the top corners of verified release banners.
 # Already pulled in by iced's image feature, so it adds no new crates.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
@@ -88,3 +91,7 @@ strip = "symbols"
 inherits = "release"
 lto = "fat"
 codegen-units = 1
+
+# What a page asks of its widgets (scroll here, focus this), run in tests.
+[dev-dependencies]
+iced_runtime = { version = "=0.14.0", default-features = false }

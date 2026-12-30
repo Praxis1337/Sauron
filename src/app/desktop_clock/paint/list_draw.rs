@@ -6,7 +6,7 @@ use super::super::{
 };
 use super::{
     ago,
-    canvas::{fit, Canvas},
+    canvas::{app_ago, fit, Canvas},
     compose::{lay_slide, layered, put},
     glass,
     glyphs::{bell, chevron, crescent, cross, face, sign, sign_tone},
@@ -108,7 +108,7 @@ fn draw_note(
     let tx = x + TEXT_X;
     let ty = y + N_PAD + TITLE_H / 2.;
     // The list is one group, so each says its app.
-    let when = fit(c, &format!("{} · {}", n.app, ago(n.at, l.wall)), 12, 130.);
+    let when = app_ago(c, &n.app, &ago(n.at, l.wall), 130.);
     let ww = c.width(&when, 12);
     if hover {
         let lit = l.hover == Some(NoteHit::Dismiss(i, ln.j));
@@ -155,12 +155,13 @@ fn draw_group(
     lg: &LaidGroup,
     (x, y): (f32, f32),
     moving: &dyn Fn(&LaidNote) -> bool,
+    in_view: &dyn Fn(&LaidNote) -> bool,
 ) {
     let grp = &l.groups[lg.i];
     let Some(first) = grp.items.first().and_then(|&i| l.items.get(i)) else {
         return;
     };
-    for ln in lg.notes.iter().filter(|n| !moving(n)) {
+    for ln in lg.notes.iter().filter(|n| !moving(n) && in_view(n)) {
         if let Some(n) = l.items.get(ln.idx) {
             draw_note(c, k, l, n, ln, lg.i, (x, y + ln.y - lg.y));
         }
@@ -334,6 +335,12 @@ pub(super) fn notice_rows(
     let clip = clip.as_ref().or(mask);
     let moving = |n: &LaidNote| n.alpha < 0.999 || n.dx != 0. || n.rise != 0. || n.glow > 0.;
     let (view_a, view_b) = (l.scroll - 8., l.scroll + laid.view + 8.);
+    // Those scrolled out of view aren't drawn; one dropping in comes from a
+    // little above its place.
+    let in_view = |n: &LaidNote| {
+        let y = n.y + n.rise;
+        y + n.h > view_a && y < view_b
+    };
     let mut r = 0;
     for lg in &laid.groups {
         if lg.y + lg.h < view_a || lg.y > view_b || lg.alpha <= 0. {
@@ -348,10 +355,14 @@ pub(super) fn notice_rows(
             (a, 0.)
         };
         put(out, g, how, centre, clip, &mut |c| {
-            draw_group(c, k, l, lg, (x, y), &moving)
+            draw_group(c, k, l, lg, (x, y), &moving, &in_view)
         });
         // The ones moving on their own, each laid in at its own opacity.
-        for ln in lg.notes.iter().filter(|n| moving(n) && n.alpha > 0.) {
+        for ln in lg
+            .notes
+            .iter()
+            .filter(|n| moving(n) && in_view(n) && n.alpha > 0.)
+        {
             let Some(n) = l.items.get(ln.idx) else {
                 continue;
             };

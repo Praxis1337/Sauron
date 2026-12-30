@@ -112,6 +112,18 @@ impl App {
         }
     }
 
+    /// Closing Sauron would lose something typed in Focus or Notes that
+    /// can't be saved: why, once. Asked again soon after, it closes.
+    fn would_lose_words(&mut self) -> Option<String> {
+        let asked = self.focus.quit_asked.take();
+        if asked.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+            return None;
+        }
+        let why = self.focus_cannot_save()?;
+        self.focus.quit_asked = Some(Instant::now());
+        Some(why)
+    }
+
     /// Sauron ends on its own, for Turn off or an update's restart: stop
     /// what runs beside the window and save what waits, before it closes.
     fn close_for_good(&mut self) {
@@ -119,6 +131,7 @@ impl App {
         // have started): the window's loop ending is then a quit, never a
         // logout, even should the display go meanwhile.
         sauron::shutdown::quitting();
+        sauron::instance::stop_listening();
         // An update still downloading ends, and doesn't bring Sauron back.
         self.update_door.shut();
         sauron::updates::clean_up();
@@ -336,6 +349,13 @@ impl App {
                 // Turning it off ends an update's download too, asked for or
                 // not; only one that is restarting Sauron already goes on.
                 if !self.update_door.taken() && !self.busy {
+                    if let Some(why) = self.would_lose_words() {
+                        // Where it was typed, so it can be copied.
+                        let notes = self.focus.notes_dirty.is_some();
+                        let go = self.update(Msg::Tab(if notes { Tab::Notes } else { Tab::Focus }));
+                        self.notice = format!("{why} Turn off again to close without it.");
+                        return go;
+                    }
                     self.close_for_good();
                     self.log(
                         "monitor_stopped",
@@ -362,13 +382,19 @@ impl App {
                 return Task::batch([go, section]);
             }
             Msg::SettingsSection(i) => {
+                let mut top = Task::none();
                 if self.settings_section != i {
+                    top = iced::widget::operation::snap_to(
+                        crate::app::view::settings_scroll(),
+                        iced::widget::scrollable::RelativeOffset::START,
+                    );
                     self.section_changed = Instant::now();
                     // The island's preview starts from the island itself.
                     self.island_preview = (super::types::IslandRow::Show, Instant::now());
                 }
                 self.settings_section = i;
                 self.refresh_settings_trash();
+                return top;
             }
             Msg::Tab(t) => {
                 if t != Tab::Home {
@@ -382,6 +408,7 @@ impl App {
                     );
                     self.tab_changed = Instant::now();
                     self.side_visit(self.tab, t);
+                    (self.home.hover, self.logtime.hover_bar) = (None, None);
                     // The island's preview starts from the island itself.
                     if t == Tab::Settings {
                         self.island_preview = (super::types::IslandRow::Show, Instant::now());
@@ -401,6 +428,7 @@ impl App {
                 }
                 if t != Tab::Notes {
                     self.focus_end_naming();
+                    self.focus_end_folder_rename();
                     // Focus shows why a name was refused; elsewhere it's here.
                     if let Some(why) = self.focus.name_refused.take() {
                         if t != Tab::Focus {
@@ -565,7 +593,7 @@ impl App {
                     }
                     // Not opened after all: nor is a second link for it.
                     if let Some((id, _)) = self.pending_browser.take() {
-                        self.waiting_browser.take_if(|(waiting, _)| *waiting == id);
+                        self.waiting_browser.retain(|(waiting, _)| *waiting != id);
                     }
                     // Closing "Was this you?" is a no; cancelling a face
                     // unlock drops what its check nearly matched.
@@ -762,6 +790,7 @@ impl App {
             | Msg::ChangePassword
             | Msg::CurrentPassword(..)
             | Msg::PasswordChanged(..)
+            | Msg::FacePasswordForgotten(..)
             | Msg::RemoveAllPrompt
             | Msg::ErasePrompt
             | Msg::EraseText(..)

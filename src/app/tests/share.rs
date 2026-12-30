@@ -52,6 +52,7 @@ fn share_vault_encryption_requires_active_vault_and_blocks_accept_while_locked()
         is_text: false,
         file_count: 1,
         total_bytes: 1024,
+        resume_id: None,
         paired: false,
     }));
     let _ = app.update(Msg::ShareAccept(2));
@@ -101,6 +102,7 @@ fn home_share_card_tracks_send_receive_progress_and_completion() {
         is_text: false,
         file_count: 1,
         total_bytes: 1000,
+        resume_id: None,
         paired: false,
     }));
     assert!(app.share.pending_offer().is_some());
@@ -664,13 +666,14 @@ fn accepting_an_offer_that_ended_doesnt_bring_it_back() {
         is_text: true,
         file_count: 1,
         total_bytes: 4,
+        resume_id: None,
         paired: false,
     }));
     let _ = app.update(Msg::ShareEvent(ShareEvent::TransferCancelled { id: 4 }));
     // As when the Vault it waited for is unlocked at last.
     let _ = app.update(Msg::ShareAccept(4));
     assert_eq!(app.share.transfers[0].state, TransferState::Cancelled);
-    assert!(!app.share.has_active_receive());
+    assert!(!app.share.is_transferring());
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -781,6 +784,7 @@ fn unavailable_vault_blocks_both_manual_and_automatic_file_receipt() {
         is_text: false,
         file_count: 1,
         total_bytes: 10,
+        resume_id: None,
         paired: true,
     }));
     assert!(app.share.banner.as_ref().unwrap().0.contains("unavailable"));
@@ -794,4 +798,395 @@ fn unavailable_vault_blocks_both_manual_and_automatic_file_receipt() {
     let _ = app.update(Msg::ShareToggleVaultEncrypt(false));
     assert!(!app.share_uses_vault());
     fs::remove_dir_all(home).unwrap();
+}
+
+fn file_offer(id: u64, name: &str, total_bytes: u64) -> Msg {
+    Msg::ShareEvent(ShareEvent::IncomingOffer {
+        id,
+        peer_host: "c2r9p3".into(),
+        peer_ip: "10.12.9.3".parse().unwrap(),
+        name: name.into(),
+        is_dir: false,
+        is_text: false,
+        file_count: 1,
+        total_bytes,
+        resume_id: None,
+        paired: false,
+    })
+}
+
+/// The offers taken since the last call: which, where to, and whether that
+/// must be encrypted.
+fn accepted(cmds: &mut Cmds) -> Vec<(u64, PathBuf, bool)> {
+    let mut taken = Vec::new();
+    while let Ok(cmd) = cmds.try_recv() {
+        if let ShareCmd::Accept {
+            id,
+            save_dir,
+            require_gocryptfs,
+        } = cmd
+        {
+            taken.push((id, save_dir, require_gocryptfs));
+        }
+    }
+    taken
+}
+
+fn type_text(app: &mut App, text: &str) {
+    let _ = app.update(Msg::ShareToggleTextMode(true));
+    let _ = app.update(Msg::ShareTextEdit(Action::Edit(Edit::Paste(
+        std::sync::Arc::new(text.into()),
+    ))));
+}
+
+#[test]
+fn a_code_for_a_batch_keeps_files_staged_meanwhile() {
+    let (mut app, mut cmds, home) = share_app("draft-files", Tab::Share);
+    send_to_three(&mut app, &home);
+    stage(&mut app, &home, "new.txt");
+    enter_code(&mut app);
+    assert_eq!(sent(&mut cmds), [("c2r9p1".into(), "batch.pdf".into())]);
+    let staged: Vec<_> = app.share.staged.iter().map(|s| s.name.clone()).collect();
+    let _ = std::fs::remove_dir_all(home);
+    assert_eq!(staged, ["new.txt"]);
+}
+
+#[test]
+fn a_code_for_a_retry_keeps_the_text_typed_meanwhile() {
+    let (mut app, mut cmds, home) = share_app("draft-text", Tab::Share);
+    posts_around(&mut app, &[]);
+    // A send that failed on the way, for real.
+    stage(&mut app, &home, "old.pdf");
+    let _ = app.update(Msg::ShareAskSend(post(4, true)));
+    enter_code(&mut app);
+    let id = app.share.transfers[0].id;
+    let _ = app.update(Msg::ShareEvent(ShareEvent::TransferFailed {
+        id,
+        error: "Could not reach c2r9p4 — make sure Sauron is open and Receive is on.".into(),
+    }));
+    type_text(&mut app, "a long command\nnobody else has");
+    let _ = app.update(Msg::ShareRetry(id));
+    assert_eq!(code_box(&app), Some("c2r9p4"));
+    // The text is still on the page, beside the code box.
+    assert_eq!(app.share.text_input, "a long command\nnobody else has");
+    enter_code(&mut app);
+    assert_eq!(sent(&mut cmds).len(), 2);
+    let left = app.share.text_input.clone();
+    let _ = std::fs::remove_dir_all(home);
+    assert_eq!(left, "a long command\nnobody else has");
+}
+
+#[test]
+fn sending_files_keeps_the_text_and_the_other_way_round() {
+    let (mut app, mut cmds, home) = share_app("draft-both", Tab::Share);
+    posts_around(&mut app, &[]);
+    // Paired by a first send.
+    stage(&mut app, &home, "first.pdf");
+    let _ = app.update(Msg::ShareAskSend(post(1, true)));
+    enter_code(&mut app);
+    let id = app.share.transfers[0].id;
+    let _ = app.update(Msg::ShareEvent(ShareEvent::TransferState {
+        id,
+        state: sauron::share::TransferState::WaitingAccept,
+    }));
+    type_text(&mut app, "kept");
+    let _ = app.update(Msg::ShareToggleTextMode(false));
+    stage(&mut app, &home, "second.pdf");
+    let _ = app.update(Msg::ShareAskSend(post(1, true)));
+    assert_eq!(sent(&mut cmds).len(), 2);
+    let left = app.share.text_input.clone();
+    let _ = std::fs::remove_dir_all(home);
+    assert_eq!(left, "kept");
+}
+
+#[test]
+fn an_interrupted_file_is_accepted_when_the_rest_fits() {
+    let (mut app, mut cmds, home) = share_app("resume-space", Tab::Share);
+    let dir = home.join("Received");
+    let rid = [7u8; 16];
+    let hex: String = rid.iter().map(|b| format!("{b:02x}")).collect();
+    let part = dir.join(format!(".sauron-part-{hex}"));
+    std::fs::create_dir_all(&part).unwrap();
+    let _ = app.update(Msg::ShareSaveDirChosen(Ok(Some(dir.display().to_string()))));
+    let free = sauron::share::transfer::free_space_bytes(&dir).unwrap();
+    // Two thirds of a file too big for the disk as it is now are here.
+    let total = free + free / 4;
+    let had = std::fs::File::create(part.join("big.iso")).unwrap();
+    had.set_len(total / 3 * 2).unwrap();
+    let mut asked = file_offer(2, "big.iso", total);
+    if let Msg::ShareEvent(ShareEvent::IncomingOffer { resume_id, .. }) = &mut asked {
+        *resume_id = Some(rid);
+    }
+    let _ = app.update(asked);
+    let _ = app.update(Msg::ShareAccept(2));
+    let taken = accepted(&mut cmds);
+    let said = app.share.banner.clone();
+    let _ = std::fs::remove_dir_all(home);
+    assert_eq!(taken, [(2, dir, false)], "{said:?}");
+}
+
+#[test]
+fn a_save_folder_that_is_a_link_works_or_is_refused() {
+    let (mut app, mut cmds, home) = share_app("link", Tab::Share);
+    let real = home.join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = home.join("goinfre");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let _ = app.update(Msg::ShareSaveDirChosen(Ok(Some(
+        link.display().to_string(),
+    ))));
+    let _ = app.update(file_offer(2, "a.txt", 10));
+    let _ = app.update(Msg::ShareAccept(2));
+    let taken = accepted(&mut cmds);
+    let refused = app.c.share_save_dir.is_none() && app.share.banner.is_some();
+    let real = std::fs::canonicalize(&real).unwrap();
+    let _ = std::fs::remove_dir_all(home);
+    assert!(refused || taken == [(2, real, false)], "{taken:?}");
+}
+
+#[test]
+fn two_offers_that_dont_fit_together() {
+    let (mut app, mut cmds, home) = share_app("two-offers", Tab::Share);
+    let dir = home.join("Received");
+    std::fs::create_dir(&dir).unwrap();
+    let _ = app.update(Msg::ShareSaveDirChosen(Ok(Some(dir.display().to_string()))));
+    let free = sauron::share::transfer::free_space_bytes(&dir).unwrap();
+    for id in [2, 4] {
+        let _ = app.update(file_offer(id, "big.iso", free / 10 * 7));
+    }
+    let _ = app.update(Msg::ShareAccept(2));
+    let _ = app.update(Msg::ShareEvent(ShareEvent::TransferProgress {
+        id: 2,
+        done_bytes: 1 << 20,
+        bytes_per_sec: 1,
+    }));
+    let _ = app.update(Msg::ShareAccept(4));
+    let taken: Vec<u64> = accepted(&mut cmds).iter().map(|t| t.0).collect();
+    let said = app.share.banner.clone();
+    // Nearly done with the first: the second fits what is left by then.
+    let _ = app.update(Msg::ShareEvent(ShareEvent::TransferCancelled { id: 2 }));
+    let _ = app.update(Msg::ShareAccept(4));
+    let after: Vec<u64> = accepted(&mut cmds).iter().map(|t| t.0).collect();
+    let _ = std::fs::remove_dir_all(home);
+    assert_eq!(taken, [2], "{said:?}");
+    assert!(said.is_some_and(|(m, err)| err && m.contains("free")));
+    assert_eq!(after, [4]);
+}
+
+#[test]
+fn the_banner_goes_when_the_send_is_cancelled() {
+    let (mut app, _cmds, home) = share_app("banner", Tab::Share);
+    let mut stuck = Vec::new();
+    for waiting in [true, false] {
+        posts_around(&mut app, &[]);
+        stage(&mut app, &home, "notes.pdf");
+        let _ = app.update(Msg::ShareAskSend(post(3, true)));
+        if code_box(&app).is_some() {
+            enter_code(&mut app);
+        }
+        let id = app.share.transfers[0].id;
+        if waiting {
+            let _ = app.update(Msg::ShareEvent(ShareEvent::TransferState {
+                id,
+                state: sauron::share::TransferState::WaitingAccept,
+            }));
+        }
+        let _ = app.update(Msg::ShareCancel(id));
+        let _ = app.update(Msg::ShareEvent(ShareEvent::TransferCancelled { id }));
+        // Left, and back.
+        let _ = app.update(Msg::Tab(Tab::Home));
+        let _ = app.update(Msg::Tab(Tab::Share));
+        stuck.extend(app.share.banner.clone());
+        app.share.banner = None;
+    }
+    // One about something else stays.
+    app.share.banner = Some(("Skipped symlink: x".into(), true));
+    let id = app.share.transfers[0].id;
+    let _ = app.update(Msg::ShareEvent(ShareEvent::TransferCancelled { id }));
+    assert!(app.share.banner.is_some());
+    let _ = std::fs::remove_dir_all(home);
+    assert!(stuck.is_empty(), "{stuck:?}");
+}
+
+/// An encrypted folder on the list, as the vault keeps it, without gocryptfs.
+fn enrolled(app: &mut App, dir: &std::path::Path) {
+    use sha2::Digest;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(&app.p.vault_dir).unwrap();
+    std::fs::set_permissions(&app.p.vault_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.as_os_str().as_encoded_bytes();
+    let store = format!("sg-{:x}", sha2::Sha256::digest(path));
+    let store = app.p.vault_dir.join(store);
+    std::fs::create_dir_all(store.join("cipher")).unwrap();
+    std::fs::write(store.join("path"), path).unwrap();
+    std::fs::write(store.join("mount-id"), "1:1").unwrap();
+    std::fs::write(store.join("cipher/gocryptfs.conf"), b"{}").unwrap();
+    app.c.encrypt_dirs.push(dir.to_owned());
+    app.helper_ready = true;
+}
+
+#[test]
+fn a_file_saved_in_the_clear_isnt_said_to_be_in_the_vault() {
+    let (mut app, mut cmds, home) = share_app("in-vault", Tab::Share);
+    let vault = home.join("Sauron-Share");
+    enrolled(&mut app, &vault);
+    let plain = home.join("Downloads");
+    std::fs::create_dir(&plain).unwrap();
+    let _ = app.update(Msg::ShareSaveDirChosen(Ok(Some(
+        plain.display().to_string(),
+    ))));
+    let _ = app.update(file_offer(2, "x.pdf", 1000));
+    let _ = app.update(Msg::ShareAccept(2));
+    assert_eq!(accepted(&mut cmds), [(2, plain.clone(), false)]);
+    let _ = app.update(Msg::ShareEvent(ShareEvent::TransferProgress {
+        id: 2,
+        done_bytes: 10,
+        bytes_per_sec: 1,
+    }));
+    let _ = app.update(Msg::ShareToggleVaultEncrypt(true));
+    assert!(app.c.share_encrypt_vault, "{}", app.error);
+    let _ = app.update(Msg::LockAll);
+    let lock_all = app.notice.clone();
+    let uses = app.share_transfer_uses(std::slice::from_ref(&vault));
+    let _ = app.update(Msg::ShareEvent(ShareEvent::TransferDone {
+        id: 2,
+        saved_to: Some(plain.join("x.pdf")),
+        received_text: None,
+    }));
+    let done = app.share.recent_done().unwrap().saved_in_vault;
+    let _ = std::fs::remove_dir_all(home);
+    assert!(!done, "a file in Downloads is said to be in the Vault");
+    assert!(!uses && !lock_all.starts_with("Wait for"), "{lock_all}");
+}
+
+#[test]
+fn a_save_folder_of_another_account_is_refused() {
+    let (mut app, mut cmds, home) = share_app("foreign", Tab::Share);
+    let _ = app.update(Msg::ShareSaveDirChosen(Ok(Some("/usr/share".into()))));
+    let said = app.share.banner.clone();
+    let _ = app.update(file_offer(2, "a.txt", 10));
+    let _ = app.update(Msg::ShareAccept(2));
+    let taken = accepted(&mut cmds);
+    let _ = std::fs::remove_dir_all(home);
+    assert!(said.is_some_and(|(_, err)| err));
+    assert_ne!(taken[0].1, PathBuf::from("/usr/share"));
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn lock_all_waits_for_a_file_arriving_in_the_vault() {
+    let vault = RealVault::new("lock", &["Sauron-Share"]);
+    let mut app = vault.app();
+    let (cmd_tx, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+    let _ = app.update(Msg::ShareService(std::sync::Arc::new(cmd_tx)));
+    let dir = vault.home.join("Sauron-Share");
+    let _ = app.update(Msg::ShareToggleVaultEncrypt(true));
+    assert!(app.c.share_encrypt_vault && !app.share_vault_locked());
+    let _ = app.update(file_offer(2, "x.pdf", 1000));
+    let _ = app.update(Msg::ShareAccept(2));
+    assert_eq!(accepted(&mut cmds), [(2, dir.clone(), true)]);
+    // As the receiver does, in this same program.
+    let part = dir.join(".sauron-part-00");
+    std::fs::create_dir(&part).unwrap();
+    let held = std::fs::File::create(part.join(".lock")).unwrap();
+    let _ = app.update(Msg::ShareEvent(ShareEvent::TransferProgress {
+        id: 2,
+        done_bytes: 10,
+        bytes_per_sec: 1,
+    }));
+    let _ = app.update(Msg::LockAll);
+    app.notice.clear();
+    let plain = vault.home.join("Plain");
+    std::fs::create_dir(&plain).unwrap();
+    let _ = app.update(Msg::ShareSaveDirChosen(Ok(Some(
+        plain.display().to_string(),
+    ))));
+    let uses = app.share_transfer_uses(std::slice::from_ref(&dir));
+    let _ = app.update(Msg::LockAll);
+    let (busy, said) = (app.busy, app.notice.clone());
+    if busy {
+        // What Lock all has just started.
+        let _ = vault::execute(
+            &app.p,
+            Mode::Encrypt,
+            std::slice::from_ref(&dir),
+            Zeroizing::default(),
+            None,
+        );
+    }
+    drop(held);
+    assert!(uses && !busy && said.starts_with("Wait for the active"));
+}
+
+#[test]
+fn a_saved_folder_that_is_a_link_is_the_one_it_leads_to() {
+    let (_, home) = calm_app("share-old-link");
+    let real = home.join("real");
+    std::fs::create_dir(&real).unwrap();
+    let real = std::fs::canonicalize(real).unwrap();
+    std::os::unix::fs::symlink(&real, home.join("goinfre")).unwrap();
+    let c = Config {
+        share_save_dir: Some(home.join("goinfre")),
+        ..Config::default()
+    };
+    let (app, _) = App::new((AppPaths::from_home(home.clone()), c, Tab::Home));
+    assert_eq!(app.c.share_save_dir, Some(real));
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn what_an_interrupted_receive_has_here_leaves_room_for_another() {
+    let (mut app, mut cmds, home) = share_app("resume-both", Tab::Share);
+    let dir = home.join("Received");
+    let rid = [9u8; 16];
+    let hex: String = rid.iter().map(|b| format!("{b:02x}")).collect();
+    let part = dir.join(format!(".sauron-part-{hex}"));
+    std::fs::create_dir_all(&part).unwrap();
+    let _ = app.update(Msg::ShareSaveDirChosen(Ok(Some(dir.display().to_string()))));
+    let free = sauron::share::transfer::free_space_bytes(&dir).unwrap();
+    // Nearly all of it is here (a file with a hole: it takes no room).
+    let total = free / 2;
+    let had = std::fs::File::create(part.join("big.iso")).unwrap();
+    had.set_len(total / 10 * 9).unwrap();
+    let mut asked = file_offer(2, "big.iso", total);
+    if let Msg::ShareEvent(ShareEvent::IncomingOffer { resume_id, .. }) = &mut asked {
+        *resume_id = Some(rid);
+    }
+    let _ = app.update(asked);
+    let _ = app.update(Msg::ShareAccept(2));
+    // It's only connecting when the next one is accepted.
+    let _ = app.update(file_offer(3, "other.iso", free / 10 * 7));
+    let _ = app.update(Msg::ShareAccept(3));
+    let taken = accepted(&mut cmds);
+    let said = app.share.banner.clone();
+    let _ = std::fs::remove_dir_all(home);
+    assert_eq!(taken.len(), 2, "{taken:?} {said:?}");
+}
+
+#[test]
+fn the_same_files_sent_twice_count_what_is_here_once() {
+    let (mut app, mut cmds, home) = share_app("resume-twice", Tab::Share);
+    let dir = home.join("Received");
+    let rid = [5u8; 16];
+    let hex: String = rid.iter().map(|b| format!("{b:02x}")).collect();
+    let part = dir.join(format!(".sauron-part-{hex}"));
+    std::fs::create_dir_all(&part).unwrap();
+    let _ = app.update(Msg::ShareSaveDirChosen(Ok(Some(dir.display().to_string()))));
+    let free = sauron::share::transfer::free_space_bytes(&dir).unwrap();
+    // Two thirds of it are here: it fits twice only if that counts twice.
+    let total = free / 10 * 9;
+    let had = std::fs::File::create(part.join("big.iso")).unwrap();
+    had.set_len(total / 3 * 2).unwrap();
+    for id in [2, 3] {
+        let mut asked = file_offer(id, "big.iso", total);
+        if let Msg::ShareEvent(ShareEvent::IncomingOffer { resume_id, .. }) = &mut asked {
+            *resume_id = Some(rid);
+        }
+        let _ = app.update(asked);
+        let _ = app.update(Msg::ShareAccept(id));
+    }
+    let taken = accepted(&mut cmds);
+    let _ = std::fs::remove_dir_all(home);
+    assert_eq!(taken.len(), 1, "{taken:?}");
 }

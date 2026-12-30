@@ -216,6 +216,7 @@ fn markers_in_either_order_and_seconds_survive_a_round_trip() {
         spent: 95,
         steps: Vec::new(),
         extra: Vec::new(),
+        deeper: Vec::new(),
     };
     let back = &parse_tasks(&format_tasks(&[task]))[0];
     assert_eq!(back.date, "Mon");
@@ -629,6 +630,25 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 #[test]
+fn what_was_under_a_removed_subtask_moves_up() {
+    let mut t = parse_tasks(
+        "- [ ] Report\n    - [ ] Part 1\n    - [ ] Part 2\n        - [ ] detail\n            - [ ] more\n    - [ ] Part 3\n",
+    );
+    let mut steps = t[0].steps.clone();
+    let gone = steps.iter().position(|s| s.0 == "Part 2").unwrap();
+    steps.remove(gone);
+    t[0].set_steps(steps);
+    let deep: Vec<(&str, usize)> = (t[0].steps.iter())
+        .map(|s| s.0.as_str())
+        .zip(t[0].deeper.iter().copied())
+        .collect();
+    assert_eq!(
+        deep,
+        [("Part 1", 0), ("detail", 0), ("more", 1), ("Part 3", 0)]
+    );
+}
+
+#[test]
 fn hashtags_in_titles_stay_in_the_title_after_a_round_trip() {
     let task = |title: &str, list: &str| Task {
         id: 0,
@@ -640,6 +660,7 @@ fn hashtags_in_titles_stay_in_the_title_after_a_round_trip() {
         spent: 0,
         steps: Vec::new(),
         extra: Vec::new(),
+        deeper: Vec::new(),
     };
     let tasks = [
         task("fix #bug", "exam"),
@@ -670,6 +691,7 @@ fn listless(title: &str) -> Task {
         spent: 0,
         steps: Vec::new(),
         extra: Vec::new(),
+        deeper: Vec::new(),
     }
 }
 
@@ -1184,4 +1206,44 @@ fn a_mark_at_the_start_and_mixed_indents_are_read() {
     assert_eq!(saved("\u{feff}# Tasks\n").matches("# Tasks").count(), 1);
     let doc = parse_tasks_doc("- [ ] One\n\tnote\n    - [ ] step\n");
     assert_eq!(doc.tasks[0].steps.len(), 1);
+}
+
+#[test]
+fn many_files_at_once_come_back_in_order() {
+    for n in [0, 1, 2, 3, 200] {
+        let each = |i: usize| {
+            // The first ones finish last.
+            std::thread::sleep(std::time::Duration::from_micros(((200 - i) * 5) as u64));
+            i * 2
+        };
+        let got = files::several_at_once((0..n).collect(), each);
+        assert_eq!(got, (0..n).map(|i| i * 2).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn many_notes_are_all_read_newest_first() {
+    let dir = scratch("many");
+    fs::create_dir_all(dir.join("In")).unwrap();
+    let base = SystemTime::now() - std::time::Duration::from_secs(1000);
+    for i in 0..60u64 {
+        let folder = if i % 3 == 0 { "In/" } else { "" };
+        let path = dir.join(format!("{folder}N{i:02}.md"));
+        fs::write(&path, format!("text {i}")).unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(base + std::time::Duration::from_secs(i))
+            .unwrap();
+    }
+    fs::write(dir.join("Broken.md"), [0xff, 0xfe]).unwrap();
+    let notes = load_notes(&dir).unwrap();
+    assert_eq!(notes.len(), 61);
+    assert!(notes[0].read_only && notes[0].name == "Broken");
+    for (n, i) in notes[1..].iter().zip((0..60).rev()) {
+        assert_eq!(
+            (n.name.as_str(), n.text.as_str()),
+            (&*format!("N{i:02}"), &*format!("text {i}"))
+        );
+        assert_eq!(n.folder, if i % 3 == 0 { "In" } else { "" });
+    }
+    fs::remove_dir_all(dir).unwrap();
 }

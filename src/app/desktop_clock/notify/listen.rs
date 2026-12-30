@@ -350,7 +350,10 @@ impl Heed {
     /// island hears of it, if anything.
     fn taken(&mut self, call: Call, id: Option<u32>, now: Instant) -> Option<Heard> {
         let (mut n, replaces) = match call {
-            Call::Remove(gtk_id) => return self.gtk_ids.removed(&gtk_id).map(Heard::Gone),
+            Call::Remove(gtk_id) => {
+                self.last = None;
+                return self.gtk_ids.removed(&gtk_id).map(Heard::Gone);
+            }
             Call::Notify(n, replaces) => (n, Err(replaces)),
             Call::Add(n, gtk_id) => (n, Ok(gtk_id)),
         };
@@ -367,7 +370,9 @@ impl Heed {
         self.last = Some((print, now));
         // An app muted in GNOME's settings stays muted; one without banners
         // there only goes on the list, and so does a critical one.
-        let rules = self.apps.rules(n.entry.as_deref(), now);
+        // Without a desktop entry, GNOME goes by the app's name.
+        let entry = n.entry.as_deref().unwrap_or(&n.app);
+        let rules = self.apps.rules(Some(entry), now);
         if !rules.enable {
             return None;
         }
@@ -392,6 +397,7 @@ impl Heed {
         if !closed_for_good(reason) {
             return None;
         }
+        self.last = None;
         self.ids.closed(id).map(Heard::Gone)
     }
 }
@@ -413,6 +419,25 @@ impl Default for Notices {
             running: None,
             start: Listener::start,
         }
+    }
+}
+
+#[cfg(test)]
+impl Notices {
+    /// One that hears what's put in the queue, with GNOME's server there.
+    pub fn pretend() -> (Self, Arc<Mutex<VecDeque<Heard>>>) {
+        let incoming = Incoming::default();
+        let running = Listener {
+            incoming: incoming.clone(),
+            stop: Arc::new(AtomicBool::new(false)),
+            stands_in: Arc::new(AtomicBool::new(true)),
+            thread: None,
+        };
+        let me = Self {
+            running: Some(running),
+            start: Listener::start,
+        };
+        (me, incoming)
     }
 }
 
@@ -1757,5 +1782,43 @@ mod tests {
         tray.add(new_one(heed.taken(add("two"), None, later)), later, false);
         assert_eq!(tray.banner(later, false).unwrap().title, "two");
         assert_eq!((tray.list.len(), tray.unseen), (1, 1));
+    }
+
+    #[test]
+    fn an_app_muted_in_gnome_stays_muted_without_a_hint() {
+        let mut heed = Heed::new(AppSettings::new(|id| {
+            (id == "discord").then_some(AppRules {
+                enable: false,
+                banners: false,
+            })
+        }));
+        let now = Instant::now();
+        let mut named = Notice::example("discord", "Ana", "with the hint");
+        named.entry = Some("discord".into());
+        let named = Call::Notify(Box::new(named), 0);
+        assert!(heed.taken(named, Some(1), now).is_none(), "with the hint");
+        let plain = Call::Notify(Box::new(Notice::example("discord", "Ana", "hi")), 0);
+        let heard = heed.taken(plain, Some(2), now);
+        assert!(heard.is_none(), "without it: {heard:?}");
+    }
+
+    #[test]
+    fn one_taken_back_and_sent_again_shows() {
+        let now = Instant::now();
+        let soon = now + Duration::from_millis(200);
+        let mut said = Vec::new();
+        let mut heed1 = heed();
+        let first = new_one(heed1.taken(notify("Ana", 0), Some(40), now));
+        let gone = heed1.closed(40, 3);
+        assert!(matches!(gone, Some(Heard::Gone(k)) if k == first.key()));
+        said.push(heed1.taken(notify("Ana", 0), Some(41), soon).is_some());
+        // A GTK app: withdraw, then send.
+        let mut heed2 = heed();
+        let id = || ("org.gnome.Chat".to_owned(), "chat".to_owned());
+        let add = || Call::Add(Box::new(Notice::example("Chat", "Ana", "")), id());
+        assert!(heed2.taken(add(), None, now).is_some());
+        assert!(heed2.taken(Call::Remove(id()), None, now).is_some());
+        said.push(heed2.taken(add(), None, soon).is_some());
+        assert_eq!(said, [true, true]);
     }
 }

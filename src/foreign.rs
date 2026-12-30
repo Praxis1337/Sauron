@@ -32,6 +32,14 @@ const TOOLS: &[&str] = &[
     "gnome-screenshot",
 ];
 
+/// Programs that run another one, named somewhere on their command line.
+const THROUGH: &[&str] = &[
+    "sh", "bash", "dash", "zsh", "sudo", "su", "doas", "pkexec", "env", "nohup", "timeout", "nice",
+    "ionice", "setsid", "stdbuf", "xargs", "watch", "busybox", "ssh", "xvfb-run",
+    // Their `import` is a word after them, never a process of its own.
+    "gm", "magick",
+];
+
 /// Why a process is reported.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reason {
@@ -151,7 +159,20 @@ pub fn watching_tool(command: &str) -> Option<&'static str> {
             .match_indices(name)
             .any(|(at, _)| starts_word(at) && ends_word(at + name.len()))
     };
-    if let Some(tool) = TOOLS.iter().find(|name| words(name)) {
+    // Through another program (`sudo tcpdump`, `sh -c "…"`) any word can be
+    // it; else only the program itself.
+    let mut line = command.split(' ');
+    let base = |word: &'_ str| word.rsplit('/').next().unwrap_or("").to_owned();
+    let program = base(line.next().unwrap_or(""));
+    let through = THROUGH.contains(&program.trim_start_matches('-'));
+    // `python3 /usr/bin/tool`: the script is the program.
+    let script = ["python", "perl", "ruby"]
+        .iter()
+        .any(|name| program.starts_with(name))
+        .then(|| base(line.next().unwrap_or("")));
+    let runs =
+        |name: &str| program == name || script.as_deref() == Some(name) || (through && words(name));
+    if let Some(tool) = TOOLS.iter().find(|name| runs(name)) {
         return Some(tool);
     }
     let ffmpeg = command
@@ -331,6 +352,7 @@ fn from_own_terminal(pid: u32, own: u32, tree: &HashMap<u32, Node>) -> bool {
 #[derive(Default)]
 struct ScanCache {
     benign: HashMap<u32, (u64, u32, String, u32)>,
+    kernel: crate::procs::KernelThreads,
 }
 
 pub fn scan(proc: &Path, own_uid: u32, names: &mut Names) -> Vec<Activity> {
@@ -358,19 +380,25 @@ fn scan_with_cache(
     // Consoles a desktop runs on, from wherever its display server runs.
     let mut desktops = HashSet::new();
 
+    let mut listed = Vec::new();
     for entry in fs::read_dir(proc).into_iter().flatten().flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|n| n.parse::<u32>().ok())
-        else {
+        let name = entry.file_name();
+        if let Some(pid) = name.to_str().and_then(|n| n.parse::<u32>().ok()) {
+            alive.insert(pid);
+            listed.push((pid, entry.path()));
+        }
+    }
+    cache.kernel.scan(&alive);
+    for (pid, dir) in listed {
+        if cache.kernel.has(pid) {
             continue;
-        };
-        alive.insert(pid);
-        let dir = entry.path();
+        }
         let Ok(stat) = fs::read_to_string(dir.join("stat")) else {
             continue;
         };
+        if cache.kernel.note(pid, &stat) {
+            continue;
+        }
         // The name sits in parentheses and may hold spaces: read after it.
         // Fields after `)`: 0=state, 1=ppid, 2=pgrp, 3=session, 4=tty_nr, 19=starttime.
         let mut after = stat
@@ -591,6 +619,8 @@ mod tests {
             "sudo tcpdump -i any port 22",
             "xdotool type hello",
             "import -window root shot.png",
+            "gm import -window root shot.png",
+            "magick import -window root shot.png",
             "ffmpeg -f x11grab -i :0 out.mp4",
             "ffmpeg -video_size 1920x1080 -i :0",
             "gnome-screenshot",
@@ -809,5 +839,44 @@ mod tests {
         // Owner unknown, or a parent that is gone.
         assert!(!from(node(300, 200, None, true, false), terminal));
         assert!(!from(shell, node(999, 1, Some(ME), false, false)));
+    }
+
+    #[test]
+    fn a_script_that_only_names_a_tool_is_not_the_tool() {
+        let proc = std::env::temp_dir().join(format!("sauron-words-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&proc);
+        let run = |pid: u32, comm: &str, args: &[&str]| {
+            let dir = proc.join(pid.to_string());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("stat"), format!("{pid} ({comm}) S 1 1 1 0 0 0")).unwrap();
+            fs::write(dir.join("cmdline"), args.join("\0") + "\0").unwrap();
+        };
+        // unattended-upgrades' own setup script, a package being installed,
+        // and what a daemon reads.
+        run(
+            10,
+            "python3",
+            &[
+                "python3",
+                "-c",
+                "import apt; import apt_pkg; import sys; sys.exit(0)",
+            ],
+        );
+        run(11, "apt-get", &["apt-get", "install", "gdb"]);
+        run(12, "dpkg", &["/usr/bin/dpkg", "--configure", "strace"]);
+        // The tools themselves, plain and through another program.
+        run(20, "import", &["import", "-window", "root", "shot.png"]);
+        run(21, "sudo", &["sudo", "tcpdump", "-i", "any", "port", "22"]);
+        run(22, "strace", &["/usr/bin/strace", "-p", "1"]);
+        run(23, "sh", &["sh", "-c", "tcpdump -i any -w /tmp/x"]);
+        run(24, "kworker", &["kworker/0:1", "-p", "1"]);
+        fs::write(proc.join("24/stat"), "24 (strace) S 1 1 1 0 0 0").unwrap();
+        run(25, "timeout", &["timeout", "60", "gdb", "-p", "99"]);
+        let me = unsafe { libc::getuid() };
+        // Seen as another account's: this test owns every file.
+        let found = scan(&proc, me + 1, &mut Names::default());
+        let _ = fs::remove_dir_all(&proc);
+        let pids: Vec<u32> = found.iter().map(|a| a.pid).collect();
+        assert_eq!(pids, [20, 21, 22, 23, 24, 25]);
     }
 }

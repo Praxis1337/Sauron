@@ -200,7 +200,30 @@ fn failures_file(p: &AppPaths) -> PathBuf {
     p.face_dir.join("failures")
 }
 
+/// The count when it couldn't be written (a full home folder), by face
+/// folder: it holds until Sauron ends.
+static UNWRITTEN: Mutex<Vec<(PathBuf, u32)>> = Mutex::new(Vec::new());
+
+fn unwritten() -> MutexGuard<'static, Vec<(PathBuf, u32)>> {
+    UNWRITTEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn failures(p: &AppPaths) -> u32 {
+    let kept = unwritten();
+    let kept = kept.iter().find(|(dir, _)| *dir == p.face_dir);
+    failures_on_disk(p).max(kept.map_or(0, |(_, n)| *n))
+}
+
+fn count_failure(p: &AppPaths, n: u32) {
+    let written = set_failures(p, n);
+    let mut unwritten = unwritten();
+    unwritten.retain(|(dir, _)| *dir != p.face_dir);
+    if written.is_err() {
+        unwritten.push((p.face_dir.clone(), n));
+    }
+}
+
+fn failures_on_disk(p: &AppPaths) -> u32 {
     match fs::read_to_string(failures_file(p)) {
         Ok(text) => text.trim().parse().unwrap_or(MAX_FAILURES),
         Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
@@ -217,14 +240,19 @@ fn set_failures(p: &AppPaths, n: u32) -> Result<()> {
         .map_err(err)?;
     let temporary = p.face_dir.join(format!(".failures-{}", unique()));
     let mut file = private_file(&temporary)?;
-    file.write_all(n.to_string().as_bytes())
+    let written = file
+        .write_all(n.to_string().as_bytes())
         .and_then(|_| file.sync_all())
-        .map_err(err)?;
-    fs::rename(&temporary, failures_file(p)).map_err(err)
+        .and_then(|_| fs::rename(&temporary, failures_file(p)));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written.map_err(err)
 }
 
 /// Your folder password was used: face unlock may be tried again.
 pub fn reset_failures(p: &AppPaths) {
+    unwritten().retain(|(dir, _)| *dir != p.face_dir);
     let _ = fs::remove_file(failures_file(p));
 }
 
@@ -869,6 +897,15 @@ fn keyring_saved(p: &AppPaths) -> Result<()> {
     }
 }
 
+/// [`keyring_forget`], without ever opening the desktop's own dialog.
+fn keyring_forget_quietly(p: &AppPaths) -> Result<()> {
+    keyring::forget_quietly(vault_key(p)?)?;
+    for old in legacy_vault_keys(p) {
+        keyring::forget_quietly(&old)?;
+    }
+    Ok(())
+}
+
 fn keyring_forget(p: &AppPaths) -> Result<()> {
     keyring::forget(vault_key(p)?)?;
     for old in legacy_vault_keys(p) {
@@ -914,10 +951,11 @@ pub fn forget(p: &AppPaths, pass: &str) -> Result<()> {
 }
 
 /// Clear face unlock's saved password without asking: for erasing or
-/// removing the vault, where the folders it opens are gone anyway.
+/// removing the vault, where the folders it opens are gone anyway. Nobody
+/// asked for the keyring, so it never opens the desktop's dialog.
 pub(crate) fn forget_unchecked(p: &AppPaths) -> Result<()> {
     let _lock = operation_lock(p)?;
-    keyring_forget(p)
+    keyring_forget_quietly(p)
 }
 
 /// After the folder password changed, the saved keyring entry holds the old
@@ -1139,6 +1177,10 @@ pub(super) fn rebind_if_saved(p: &AppPaths, pass: &str) -> Result<bool> {
     if !enrolled(p) || change(p).is_some() {
         return Ok(false);
     }
+    // Nobody asked for the keyring: no dialog of the desktop's.
+    if keyring::login_locked() {
+        return Err(KEYRING_LOCKED.into());
+    }
     let _lock = operation_lock(p)?;
     let dirs = directories(p)?;
     match keyring_saved(p) {
@@ -1181,14 +1223,13 @@ fn check_face(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes, face: &Fac
             return Err(e);
         }
         let n = failures(p).saturating_add(1);
-        let recorded = set_failures(p, n);
+        count_failure(p, n);
         if let Some(logger) = audit {
             let _ = logger.log_event(
                 "FACE_UNLOCK_FAILED",
                 &format!("Face check failed ({n} in a row): {e}"),
             );
         }
-        recorded?;
         return Err(if n >= MAX_FAILURES {
             format!("{e} {PAUSED}")
         } else {
@@ -1416,6 +1457,58 @@ mod tests {
         assert_eq!(confirm_owner_with(&p, None, &seen).unwrap_err(), PAUSED);
         reset_failures(&p);
         confirm_owner_with(&p, None, &seen).unwrap();
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    #[test]
+    fn a_strange_face_is_counted_when_the_count_cannot_be_written() {
+        use std::os::unix::fs::PermissionsExt;
+        fn stranger(_: &AppPaths, _: &Reference) -> Checked {
+            Err(session::Refused {
+                message: session::NO_MATCH.into(),
+                compared: true,
+            })
+        }
+        let p = paths("full-home");
+        save_profile(&p, &unit(1)).unwrap();
+        let mut value = binding(&p, &[]).unwrap();
+        value.push_str("\nsecret");
+        keyring::store(vault_key(&p).unwrap(), value.as_bytes()).unwrap();
+        let eyes = |verify| Eyes {
+            enroll: |_| Ok(unit(1)),
+            verify,
+        };
+        let allow = |mode| {
+            fs::set_permissions(&p.face_dir, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        allow(0o500);
+        for n in 1..=MAX_FAILURES {
+            let e = confirm_owner_with(&p, None, &eyes(stranger)).unwrap_err();
+            assert!(e.starts_with(session::NO_MATCH), "{e}");
+            assert_eq!(e.ends_with(PAUSED), n == MAX_FAILURES, "{e}");
+        }
+        let right = eyes(|_, _| Ok(()));
+        assert_eq!(confirm_owner_with(&p, None, &right).unwrap_err(), PAUSED);
+        allow(0o700);
+        assert_eq!(confirm_owner_with(&p, None, &right).unwrap_err(), PAUSED);
+        reset_failures(&p);
+        confirm_owner_with(&p, None, &right).unwrap();
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    #[test]
+    fn a_password_or_folder_change_never_asks_for_the_desktops_keyring() {
+        let p = paths("quiet-forget");
+        save_profile(&p, &unit(1)).unwrap();
+        keyring::store(vault_key(&p).unwrap(), b"bound\nsecret").unwrap();
+        keyring::fake::LOCKED.set(true);
+        let forgot = forget_after_password_change(&p);
+        let still_locked = keyring::fake::LOCKED.get();
+        let rebound = rebind_if_saved(&p, "secret");
+        let still_locked = keyring::fake::LOCKED.replace(false) && still_locked;
+        assert!(still_locked, "it asked to unlock it");
+        assert!(forgot.is_err());
+        assert_eq!(rebound.unwrap_err(), KEYRING_LOCKED);
         fs::remove_dir_all(&p.home_dir).unwrap();
     }
 

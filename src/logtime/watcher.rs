@@ -277,8 +277,15 @@ pub fn watch(
                 }
                 let now = current_unix_secs();
                 let last = std::mem::replace(&mut polled, (now, Instant::now(), since_boot()));
+                // The clock was corrected: what came before it moves along,
+                // as how long ago it was hasn't changed.
+                let by = stepped(&last, &polled);
+                if by != 0 {
+                    current.shift(by);
+                    last_heartbeat += by;
+                }
                 let slept = slept(&last, &polled)
-                    && lock_for_sleep(&store, &mut current, next_probe.source, last.0);
+                    && lock_for_sleep(&store, &mut current, next_probe.source, last.0 + by);
                 let locks_changed = sync_locks(
                     &store,
                     &mut current,
@@ -286,7 +293,8 @@ pub fn watch(
                     next_probe.locked,
                     &next_probe.intervals,
                     now,
-                ) || slept;
+                ) || slept
+                    || by != 0;
 
                 let is_locked = current.is_locked();
                 // A save that failed is tried again, locked or not.
@@ -385,6 +393,11 @@ pub(super) fn open_session(
         .filter(|rec| !closed.iter().any(|old| old.id == rec.id))
         .or_else(|| store.reopen_if_same_session(&probe.host, &probe.session, probe.login_at))
     {
+        // Started in the future: the clock was ahead then, and was put right
+        // while Sauron was closed.
+        if resumed.login_at > start_epoch + CLOCK_SLACK {
+            resumed.shift(probe.login_at - resumed.login_at);
+        }
         resumed.last_seen_at = start_epoch.max(resumed.last_seen_at);
         sync_locks(
             store,
@@ -454,6 +467,25 @@ fn flush_on_stop_signal(
 /// When a poll was, by the wall clock, by the clock that stops while the
 /// computer sleeps, and by the one that doesn't.
 type Polled = (i64, Instant, Duration);
+
+/// Seconds the wall clock may differ by between two polls without having
+/// been moved.
+const CLOCK_SLACK: i64 = 5;
+
+/// How far the wall clock was moved between two polls: what it gained that
+/// the clock counting from boot didn't. Zero for the drift of a normal one.
+pub(super) fn stepped(last: &Polled, now: &Polled) -> i64 {
+    if last.2 == Duration::MAX || now.2 == Duration::MAX {
+        return 0;
+    }
+    let real = now.2.saturating_sub(last.2).as_secs() as i64;
+    let by = now.0 - last.0 - real;
+    if by.abs() > CLOCK_SLACK {
+        by
+    } else {
+        0
+    }
+}
 
 /// Whether the computer slept between two polls.
 pub(super) fn slept(last: &Polled, now: &Polled) -> bool {

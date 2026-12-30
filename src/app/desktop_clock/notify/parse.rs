@@ -155,6 +155,13 @@ fn words(raw: &str, most: usize) -> String {
     cut(&plain(cut(raw, most * MARKUP_ROOM)), most).to_owned()
 }
 
+/// A title or a name on one line, as it was sent (only a body has markup),
+/// at most `most` characters.
+fn one_line(raw: &str, most: usize) -> String {
+    let words: Vec<&str> = cut(raw, most * MARKUP_ROOM).split_whitespace().collect();
+    cut(&words.join(" "), most).to_owned()
+}
+
 /// An app's name from its id's last part: "org.gnome.Nautilus" reads
 /// "Nautilus". None when that part is empty.
 fn name_from_id(id: &str) -> Option<String> {
@@ -179,11 +186,14 @@ pub(super) fn notice(args: Args, at: SystemTime) -> Option<(Notice, u32)> {
                 .to_owned()
         })
         .filter(|e| !e.is_empty());
-    let app = Some(cut(&app, NAME_MOST).trim().to_owned())
+    let app = Some(one_line(&app, NAME_MOST))
         .filter(|a| !a.is_empty())
         .or_else(|| name_from_id(entry.as_deref()?))
         .unwrap_or_else(|| UNNAMED_APP.into());
-    let title = words(&summary, TITLE_MOST);
+    let title = one_line(
+        &decoded(cut(&summary, TITLE_MOST * MARKUP_ROOM)),
+        TITLE_MOST,
+    );
     let body = words(&body, BODY_MOST);
     if title.is_empty() && body.is_empty() {
         return None;
@@ -229,13 +239,16 @@ pub(super) fn gtk_notice(
     let icon = fields.icons.get("icon");
     let fields = &fields.values;
     let field = |k: &str| fields.get(k).and_then(|v| text(v)).unwrap_or_default();
-    let title = words(&field("title"), TITLE_MOST);
+    let title = one_line(
+        &decoded(cut(&field("title"), TITLE_MOST * MARKUP_ROOM)),
+        TITLE_MOST,
+    );
     let body = words(&field("body"), BODY_MOST);
     if title.is_empty() && body.is_empty() {
         return None;
     }
     let app = name_of(app_id)
-        .map(|n| cut(n.trim(), NAME_MOST).to_owned())
+        .map(|n| one_line(&n, NAME_MOST))
         .filter(|n| !n.is_empty())
         .or_else(|| name_from_id(app_id))
         .unwrap_or_else(|| UNNAMED_APP.into());
@@ -399,15 +412,21 @@ fn plain(s: &str) -> String {
         }
     }
     out.push_str(&s[i..]);
-    let out = out
-        .replace("&lt;", "<")
+    decoded(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The entities as the letters they stand for.
+fn decoded(s: &str) -> String {
+    s.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
         .replace("&#39;", "'")
         .replace("&nbsp;", " ")
-        .replace("&amp;", "&");
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+        .replace("&amp;", "&")
 }
 
 #[cfg(test)]
@@ -677,5 +696,20 @@ mod tests {
         }
         // Another app's notification has nothing for the island to run.
         assert!(gtk_action(&Notice::example("Chat", "hi", ""), None).is_none());
+    }
+
+    #[test]
+    fn a_title_is_as_it_was_sent() {
+        let sent = "Fix <p> margins";
+        let (n, _) = notice(args("Zen", 0, sent, "a <b>body</b>"), SystemTime::now()).unwrap();
+        assert_eq!(n.body, "a body");
+        assert_eq!(n.title, sent);
+    }
+
+    #[test]
+    fn an_app_s_name_is_one_line() {
+        let app = "Backup\nscript with quite a long second line";
+        let (n, _) = notice(args(app, 0, "Done", ""), SystemTime::now()).unwrap();
+        assert_eq!(n.app, "Backup script with quite a long second line");
     }
 }

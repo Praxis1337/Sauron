@@ -96,7 +96,11 @@ impl App {
         let mut lines = Vec::new();
         for (pick, name, folders) in self.protected_items() {
             let open = !folders.is_empty() && folders.iter().all(|f| self.shows_open(f));
-            let state = if open { "Unlocked" } else { "Locked" };
+            let state = match self.plain_in(&folders) {
+                _ if open => "Unlocked",
+                Some(_) => "Not encrypted",
+                None => "Locked",
+            };
             let place = match folders.as_slice() {
                 [one] => self.short(one),
                 many => format!("{} folders", many.len()),
@@ -143,10 +147,13 @@ impl App {
     fn ask_damaged(&self, damaged: &vault::DamagedFiles) -> Question {
         let n = damaged.files.len();
         let name = self.folder_display_name(&damaged.folder);
-        let (title, they, them) = if n == 1 {
-            ("1 file can’t be opened".to_string(), "It’s", "it")
+        let folders = damaged.folders.len();
+        let what = vault::folders_and_files(folders, n.saturating_sub(folders));
+        let title = format!("{what} can’t be opened");
+        let (they, them) = if n == 1 {
+            ("It’s", "it")
         } else {
-            (format!("{n} files can’t be opened"), "They’re", "them")
+            ("They’re", "them")
         };
         let gone = if n == 1 { "it’s" } else { "they’re" };
         let mut q = Question::new(
@@ -156,9 +163,12 @@ impl App {
             format!("{they} damaged. Everything else in {name} is fine and can go back to normal."),
         )
         .lit(Light::Rose)
-        .gone_for_good()
         .part(Part::Paths(
-            Sign::File,
+            if folders == n {
+                Sign::Folder
+            } else {
+                Sign::File
+            },
             damaged.files.iter().take(SHOWN).cloned().collect(),
         ));
         if n > SHOWN {
@@ -166,16 +176,21 @@ impl App {
         }
         q = q
             .part(Part::Field(Typed::Password))
-            .more(&[if n == 1 {
+            .more(&[if folders > 0 {
+                "You can also unlock the folder and look at what’s damaged yourself, then try again."
+            } else if n == 1 {
                 "You can also unlock the folder, delete the damaged file yourself, then try again."
             } else {
                 "You can also unlock the folder, delete the damaged files yourself, then try again."
             }])
             .no("Cancel", Msg::Close)
             .yes(format!("Go on without {them}"), Msg::RemoveSkippingDamaged);
-        q.warn = Some(format!(
-            "If you go on without {them}, {gone} gone for good."
-        ));
+        q.warn = Some(if folders > 0 {
+            "Everything in a folder left out stays out. Its encrypted files are kept.".into()
+        } else {
+            q = q.gone_for_good();
+            format!("If you go on without {them}, {gone} gone for good.")
+        });
         q.error = self.ask_error();
         q.help = self.close_help();
         if self.busy {

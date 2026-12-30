@@ -15,20 +15,23 @@ pub(super) use mount::{
     enroll_and_unlock, guard, is_mounted, lock, locked_count, reguard_locked,
     seal_and_verify_empty, unlock, unmount, unmount_once,
 };
-pub(super) use moves::{leftover_copies, pending_backup};
+pub(super) use moves::{leftover_copies, pending_backup, tidy_move, undo_moves};
 pub use moves::{unfinished_moves, Unfinished};
 pub use password::change_password;
 pub(super) use password::{finish_password_change, rewrap_copy};
 pub(super) use sync::{flush_filesystem, remove_encryption_locked_skipping, sync_contents};
 pub use sync::{
-    removal_paths, remove_encryption, remove_encryption_skipping, DamagedFiles, RemoveError,
+    folders_and_files, in_plain_sight, removal_paths, remove_encryption,
+    remove_encryption_skipping, DamagedFiles, Plain, RemoveError,
 };
 
 use super::*;
 #[cfg(test)]
 use mount::{clear_locked_folder_checked, gocryptfs_error, occupied_error};
 use mount::{closed, crypt, mounted, unmount_view};
-use moves::{forget_move, move_journal, note_move};
+#[cfg(test)]
+use moves::note_move;
+use moves::{forget_move, keep_noted, move_journal};
 #[cfg(test)]
 use sync::{exchange, sync_files, SyncMode};
 use sync::{finish_import, import};
@@ -96,8 +99,12 @@ pub fn delete_backup(p: &AppPaths, selected: &Path, pass: &str) -> Result<String
     let missing = || "The original backup is no longer at the recorded path.".to_string();
     let saved = retained_backup(p, &path).ok_or_else(missing)?;
     if !root.try_exists().map_err(err)? {
+        // An original still aside goes back first: until then the folder
+        // isn't what it was.
+        moves::put_back(&path)?;
         // Never encrypted: this could be the only copy of a file.
-        if !sync::has_all_of(&path, &saved) {
+        let complete = moves::untouched(p, &path) && has_entries(&path)?;
+        if !complete && !sync::has_all_of(&path, &saved) {
             return Err(format!(
                 "Not deleted: {} doesn't have everything that's in this backup. The files are at {}.",
                 path.display(),
@@ -299,6 +306,7 @@ pub fn seal_left_open(p: &AppPaths) {
     if !p.vault_dir.is_dir() {
         return;
     }
+    moves::put_back_stopped(p);
     let open: Vec<PathBuf> = usable(p).into_iter().filter(left).collect();
     if open.is_empty() {
         return;
