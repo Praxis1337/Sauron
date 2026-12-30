@@ -60,6 +60,9 @@ fn main() -> ExitCode {
         [flag, mode, phase] if flag == "--eye-break" && phase == "once" => {
             return eye_popup::run(mode, false)
         }
+        [flag] if flag == sauron::eye_comfort::gamma::GUARD_FLAG => {
+            return sauron::eye_comfort::gamma::guard()
+        }
         [flag, mode] if flag == "--update-card" => return update_card::run(mode),
         _ => (),
     }

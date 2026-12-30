@@ -5,8 +5,8 @@
 //! - `model`: what the app sends the island, and the worker's own state.
 //! - `tools`: Sauron's tools in the island (alerts, eye breaks, Share,
 //!   Focus, privacy).
-//! - `x11`: the worker: the island's windows and their event loop;
-//!   `overview`: whether GNOME's overview is open.
+//! - `x11`: the worker: the island's windows and their event loop
+//!   (`sauron::overview` says whether GNOME's overview is open).
 //! - `island`: the island's shape and timing; `bloom`: the music's on the
 //!   pill, its arrows and a song's change; `eyes`: the screen's dimming on
 //!   the pill, and the pill as its slider; `paint`: their drawing;
@@ -33,7 +33,6 @@ mod media;
 mod model;
 mod moment;
 mod notify;
-mod overview;
 mod paint;
 mod picture;
 mod preview;

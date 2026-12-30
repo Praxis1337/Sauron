@@ -33,9 +33,9 @@ mod saved;
 mod tests;
 mod x11;
 
-#[cfg(test)]
-use dbus::SCREENSHOT_CALLS;
 pub use dbus::{reportable_caller, watch_dbus};
+#[cfg(test)]
+use dbus::{watch_bus, SCREENSHOT_CALLS};
 use own::is_own_card;
 pub use own::{hand_over, own_card, take_over, OwnCard, HANDOVER};
 pub use saved::{gnome_capture, watch_saved, SavedWatcher};

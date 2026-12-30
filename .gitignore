@@ -14,3 +14,12 @@ __pycache__/
 
 # IDE project files
 .idea/
+
+# Working notes, mockups and personal AI tool settings stay on your machine.
+# Shared instructions for AI agents go in AGENTS.md, which is tracked.
+/.claude/
+/CLAUDE.local.md
+/BUGS.md
+/BUG_HUNT.md
+/*_PLAN.md
+/design/

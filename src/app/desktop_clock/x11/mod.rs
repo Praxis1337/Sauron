@@ -40,7 +40,6 @@ use super::{
     model::Frame,
     moment::{Moments, Way},
     notify::{GnomeBanners, Notices, Tray},
-    overview::Overview,
     paint,
     wallpaper::Wallpaper,
     Beat, Event as Output,
@@ -48,6 +47,7 @@ use super::{
 pub(in crate::app) use desktop::on_wayland;
 use desktop::Desktop;
 pub(in crate::app) use desktop::GnomeClock;
+use sauron::overview::Overview;
 use serve::serve;
 use std::{
     error::Error,

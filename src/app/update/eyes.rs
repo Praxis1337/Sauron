@@ -34,7 +34,11 @@ pub struct EyesState {
 
 impl EyesState {
     pub fn new(cfg: &EyeComfortConfig) -> Self {
-        let mut overlay = OverlayHandle::new();
+        let mut overlay = if cfg!(test) {
+            OverlayHandle::idle()
+        } else {
+            OverlayHandle::new()
+        };
         overlay.apply(cfg.overlay_argb());
         Self {
             overlay,

@@ -53,6 +53,10 @@ pub(in crate::app::desktop_clock) enum GIcon {
     Bytes(Vec<u8>),
 }
 
+/// The signature of a dictionary of variants, `a{sv}`.
+pub(in crate::app::desktop_clock) const FIELDS: &Signature =
+    &Signature::static_dict(&Signature::Str, &Signature::Variant);
+
 /// How an entry of a dictionary is read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::app::desktop_clock) enum Kind {
@@ -129,9 +133,7 @@ impl<'de> Visitor<'de> for FieldsVisitor {
 pub(in crate::app::desktop_clock) struct SmallValue(pub Option<OwnedValue>);
 
 impl Type for SmallValue {
-    fn signature() -> Signature<'static> {
-        Signature::from_static_str_unchecked("v")
-    }
+    const SIGNATURE: &'static Signature = &Signature::Variant;
 }
 
 impl<'de> serde::Deserialize<'de> for SmallValue {
@@ -153,9 +155,7 @@ impl<'de> serde::Deserialize<'de> for SmallValue {
 pub(in crate::app::desktop_clock) struct SkippedStrings;
 
 impl Type for SkippedStrings {
-    fn signature() -> Signature<'static> {
-        Signature::from_static_str_unchecked("as")
-    }
+    const SIGNATURE: &'static Signature = &Signature::static_array(&Signature::Str);
 }
 
 impl<'de> serde::Deserialize<'de> for SkippedStrings {
@@ -329,6 +329,15 @@ fn variant_sig<'de, S: SeqAccess<'de>>(seq: &mut S) -> Result<String, S::Error> 
     Ok(sig)
 }
 
+/// A signature the bus library can use, from its text.
+fn signature<E: de::Error>(sig: &str) -> Result<Signature, E> {
+    Signature::try_from(sig).map_err(E::custom)
+}
+
+/// How many characters of a kept list's or dictionary's signature count as
+/// one more `Value`: those apps really send are shorter.
+const SIGNATURE_PER_VALUE: usize = 16;
+
 /// Whether a value of this signature can be kept as a `Value` (file
 /// descriptors aren't).
 fn keepable(sig: &str) -> bool {
@@ -355,6 +364,16 @@ impl Lean<'_> {
         let n = self.left.get();
         self.left.set(n.saturating_sub(1));
         n > 0
+    }
+
+    /// Room for a list's or a dictionary's own signature. Each one made
+    /// holds a copy of it, a few dozen bytes for each character: a long one
+    /// counts as more `Value`s, or thousands of empty lists of a wide
+    /// struct would take many MB.
+    fn take_signature(&self) -> bool {
+        let (n, cost) = (self.left.get(), self.sig.len() / SIGNATURE_PER_VALUE);
+        self.left.set(n.saturating_sub(cost));
+        n >= cost
     }
 
     fn keep(&self, v: Value<'static>) -> Option<Value<'static>> {
@@ -423,7 +442,7 @@ impl<'de> Visitor<'de> for Lean<'_> {
         let v = v.to_owned();
         let v = match self.sig {
             "o" => ObjectPath::try_from(v).ok().map(Value::from),
-            "g" => Signature::try_from(v).ok().map(Value::from),
+            "g" => Signature::try_from(v.as_str()).ok().map(Value::from),
             _ => Some(Value::from(v)),
         };
         Ok(v.and_then(|v| self.keep(v)))
@@ -437,7 +456,7 @@ impl<'de> Visitor<'de> for Lean<'_> {
             return Ok(None);
         }
         self.left.set(n - v.len());
-        let mut list = Array::new(Signature::from_static_str_unchecked("y"));
+        let mut list = Array::new(&Signature::U8);
         for b in v {
             let _ = list.append(Value::U8(*b));
         }
@@ -463,13 +482,16 @@ impl<'de> Visitor<'de> for Lean<'_> {
                         None => fields = None,
                     }
                 }
-                fields.and_then(|b| self.keep(Value::Structure(b.build())))
+                fields
+                    .and_then(|b| b.build().ok())
+                    .and_then(|s| self.keep(Value::Structure(s)))
             }
             _ => {
                 let elem = &self.sig[1..];
-                let mut list = Some(Array::new(
-                    Signature::try_from(elem.to_owned()).map_err(de::Error::custom)?,
-                ));
+                let mut list = match self.take_signature() {
+                    true => Some(Array::new(&signature(elem)?)),
+                    false => None,
+                };
                 while let Some(v) = seq.next_element_seed(self.inner(elem))? {
                     let added = match (v, list.as_mut()) {
                         (Some(v), Some(l)) => l.append(v).is_ok(),
@@ -491,8 +513,9 @@ impl<'de> Visitor<'de> for Lean<'_> {
 
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
         let (k, v) = dict_parts(self.sig).ok_or_else(|| de::Error::custom("not a dictionary"))?;
-        let sig = |s: &str| Signature::try_from(s.to_owned()).map_err(de::Error::custom);
-        let mut dict = Dict::new(sig(k)?, sig(v)?);
+        let start = self.left.get();
+        let room = self.take_signature();
+        let mut dict = Dict::new(&signature(k)?, &signature(v)?);
         loop {
             let before = self.left.get();
             let Some(key) = map.next_key_seed(self.inner(k))? else {
@@ -508,7 +531,15 @@ impl<'de> Visitor<'de> for Lean<'_> {
                 self.left.set(before);
             }
         }
-        Ok(self.keep(Value::Dict(dict)))
+        let made = if room {
+            self.keep(Value::Dict(dict))
+        } else {
+            None
+        };
+        if made.is_none() {
+            self.left.set(start);
+        }
+        Ok(made)
     }
 }
 
@@ -680,9 +711,7 @@ mod tests {
     struct All(Fields);
 
     impl Type for All {
-        fn signature() -> Signature<'static> {
-            Signature::from_static_str_unchecked("a{sv}")
-        }
+        const SIGNATURE: &'static Signature = FIELDS;
     }
 
     impl<'de> serde::Deserialize<'de> for All {
@@ -693,7 +722,7 @@ mod tests {
 
     /// A message carrying `body`, as the bus would hand it over.
     fn message<B: serde::Serialize + DynamicType>(body: &B) -> zbus::Message {
-        zbus::Message::method("/a", "B")
+        zbus::Message::method_call("/a", "B")
             .unwrap()
             .build(body)
             .unwrap()
@@ -710,7 +739,7 @@ mod tests {
     }
 
     fn strings(list: &[&str]) -> Value<'static> {
-        let mut a = Array::new(Signature::from_static_str_unchecked("s"));
+        let mut a = Array::new(&Signature::Str);
         for s in list {
             a.append(Value::from(s.to_string())).unwrap();
         }
@@ -741,7 +770,8 @@ mod tests {
                         StructureBuilder::new()
                             .add_field("x".to_owned())
                             .add_field(-3i64)
-                            .build(),
+                            .build()
+                            .unwrap(),
                     ),
                 ),
                 ("small-bytes", Value::from(vec![1u8, 2, 3])),
@@ -768,7 +798,8 @@ mod tests {
             StructureBuilder::new()
                 .add_field(1i32)
                 .add_field(big.clone())
-                .build(),
+                .build()
+                .unwrap(),
         );
         let f = read(vec![
             ("skip-bytes", Value::from(big.clone())),
@@ -805,7 +836,8 @@ mod tests {
                 .add_field(8i32)
                 .add_field(4i32)
                 .add_field(data)
-                .build(),
+                .build()
+                .unwrap(),
         )
     }
 
@@ -816,7 +848,8 @@ mod tests {
                 StructureBuilder::new()
                     .add_field(kind.to_owned())
                     .append_field(Value::Value(Box::new(v)))
-                    .build(),
+                    .build()
+                    .unwrap(),
             )
         };
         let f = read(vec![
@@ -868,6 +901,28 @@ mod tests {
     }
 
     #[test]
+    fn empty_lists_of_a_wide_struct_use_up_the_allowance() {
+        // Each empty list takes 4 bytes in the message, but its signature is
+        // copied for every one kept.
+        let wide = Signature::try_from(format!("({})", "i".repeat(200)).as_str()).unwrap();
+        let lists = |n: usize| {
+            let mut outer = Array::new(&Signature::array(wide.clone()));
+            for _ in 0..n {
+                outer.append(Value::Array(Array::new(&wide))).unwrap();
+            }
+            Value::Array(outer)
+        };
+        let f = read(vec![
+            ("few", lists(3)),
+            ("many", lists(VALUES_MOST / 2)),
+            ("title", Value::from("still read")),
+        ]);
+        assert_eq!(*f.values["few"], lists(3));
+        assert!(!f.values.contains_key("many"));
+        assert_eq!(*f.values["title"], Value::from("still read"));
+    }
+
+    #[test]
     fn signatures_split_into_their_parts() {
         assert_eq!(first_len(b"a{sv}i"), Some(5));
         assert_eq!(first_len(b"(i(ay))s"), Some(7));
@@ -905,9 +960,7 @@ mod tests {
     struct Hints;
 
     impl Type for Hints {
-        fn signature() -> Signature<'static> {
-            Signature::from_static_str_unchecked("a{sv}")
-        }
+        const SIGNATURE: &'static Signature = FIELDS;
     }
 
     impl<'de> serde::Deserialize<'de> for Hints {
@@ -998,15 +1051,16 @@ mod tests {
                 for _ in 0..=r.below(3) {
                     b = b.append_field(any_value(r, depth - 1));
                 }
-                Value::Structure(b.build())
+                Value::Structure(b.build().unwrap())
             }
             _ => {
-                let mut a = Array::new(Signature::from_static_str_unchecked("(is)"));
+                let mut a = Array::new(&Signature::try_from("(is)").unwrap());
                 for i in 0..r.below(4) {
                     let s = StructureBuilder::new()
                         .add_field(i as i32)
                         .add_field(format!("e{i}"))
-                        .build();
+                        .build()
+                        .unwrap();
                     a.append(Value::Structure(s)).unwrap();
                 }
                 Value::Array(a)

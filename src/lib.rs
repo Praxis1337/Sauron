@@ -19,6 +19,7 @@ pub mod instance;
 pub mod logins;
 pub mod logtime;
 pub mod net_watch;
+pub mod overview;
 pub mod phone;
 pub mod procs;
 pub mod report;

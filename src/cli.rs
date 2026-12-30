@@ -8,7 +8,7 @@ pub enum Tab {
     LogTime,
     /// Sharing files over the cluster's network (planned).
     Share,
-    /// Eyes Comfort: non-gamma screen dimming, color tint & 20-20-20 breaks.
+    /// Eyes Comfort: screen dimming, color tint & 20-20-20 breaks.
     Eyes,
     /// Focus & Flow: a focus timer and tasks.
     Focus,

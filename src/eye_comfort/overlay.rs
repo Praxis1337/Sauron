@@ -1,15 +1,24 @@
-//! Click-through X11 32-bit ARGB screen overlay for Eyes Comfort.
+//! The thread that dims the screen for Eyes Comfort.
 //!
-//! Creates a single `override_redirect` window spanning the entire virtual X11
-//! desktop with an empty `SK::INPUT` shape (via both XShape and XFixes) so all
-//! pointer and keyboard events pass straight through to windows underneath.
-//! Because the window lives on Sauron's own X11 connection, closing or
-//! crashing Sauron automatically destroys the overlay immediately.
+//! [`super::gamma`] does it, through the screen's colour tables. Where they
+//! can't be used (Wayland, no helper), and for as long as something else
+//! keeps changing them (Night Light at dusk and dawn, each step of which
+//! would show bright for a moment), a window does it instead.
+//!
+//! That's a single `override_redirect` 32-bit ARGB window spanning the entire
+//! virtual X11 desktop with an empty `SK::INPUT` shape (via both XShape and
+//! XFixes) so all pointer and keyboard events pass straight through to windows
+//! underneath. Because it lives on Sauron's own X11 connection, closing or
+//! crashing Sauron automatically destroys it immediately.
 //!
 //! Whatever opens after it (the island's cards, a notification, a menu)
 //! opens above it. The X server says when that happens, and the overlay goes
-//! back on top at once, so nothing new stays bright.
+//! back on top at once, so nothing new stays bright. While GNOME's overview
+//! is open it hides every window, this one too: the colour tables dim the
+//! screen meanwhile.
 
+use super::gamma::Gamma;
+use crate::overview::Overview;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -28,6 +37,23 @@ use x11rb::wrapper::ConnectionExt as _;
 
 /// The screen's size and what's on top are looked at this often anyway.
 const CHECK: Duration = Duration::from_secs(2);
+/// The colour tables are looked at this often while they dim the screen: if
+/// something else changes them, it's bright until then.
+const LOOK: Duration = Duration::from_millis(500);
+/// How long they have to stay unchanged before they dim the screen again.
+/// Night Light takes a step a minute.
+const QUIET: Duration = Duration::from_secs(150);
+/// Changed again within this of dimming it, they have to stay unchanged for
+/// longer the next time, up to the second: a program may set the same colours
+/// over and over (Redshift), and each time would show bright.
+const SOON: Duration = Duration::from_secs(60);
+const QUIET_MOST: Duration = Duration::from_secs(3600);
+/// The least time between two levels as a slider moves: the X server does
+/// nothing else until the screen took one, a frame each.
+const STEP: Duration = Duration::from_millis(40);
+/// How long quitting waits for the screen to be put back. Past it the helper
+/// does that.
+const GOODBYE: Duration = Duration::from_millis(500);
 /// Raised at once this many times within [`RAISES_WITHIN`], then only at the
 /// next check: another program that keeps itself on top must not start an
 /// endless race with the overlay.
@@ -37,11 +63,12 @@ const RAISES_WITHIN: Duration = Duration::from_secs(1);
 enum OverlayCmd {
     /// Show/update the overlay with premultiplied ARGB pixel, or hide on `None`.
     Apply(Option<u32>),
-    /// Destroy the overlay and stop the worker thread.
-    Shutdown,
+    /// Put everything back and stop the worker thread, which drops this once
+    /// it's done.
+    Shutdown(Sender<()>),
 }
 
-/// Handle owned by `App` to control the background X11 dimming overlay.
+/// Handle owned by `App` to control the screen's dimming.
 pub struct OverlayHandle {
     tx: Option<Sender<OverlayCmd>>,
     /// Wakes the thread, which sleeps on the X server too, for a command.
@@ -64,6 +91,16 @@ impl OverlayHandle {
         Self {
             tx,
             wake,
+            last_argb: None,
+        }
+    }
+
+    /// One that never draws, for the app's own tests: they must not dim the
+    /// screen of whoever runs them.
+    pub fn idle() -> Self {
+        Self {
+            tx: None,
+            wake: None,
             last_argb: None,
         }
     }
@@ -107,10 +144,14 @@ impl OverlayHandle {
         self.send(OverlayCmd::Apply(argb));
     }
 
-    /// Explicitly tear down the overlay (also called automatically on `Drop`).
+    /// Put the screen back as it was, waiting for it a moment (also called
+    /// automatically on `Drop`).
     pub fn shutdown(&mut self) {
         self.last_argb = None;
-        self.send(OverlayCmd::Shutdown);
+        let (done, ended) = mpsc::channel();
+        self.send(OverlayCmd::Shutdown(done));
+        // Nothing is ever sent: it ends as `done` is dropped.
+        let _ = ended.recv_timeout(GOODBYE);
         self.tx = None;
         self.wake = None;
     }
@@ -414,67 +455,174 @@ impl X11Overlay {
     }
 }
 
+/// How long the tables have to stay unchanged now that something changed them,
+/// `lasted` after they last took over from the window, if they did.
+fn quiet_after(last: Duration, lasted: Option<Duration>) -> Duration {
+    if lasted.is_some_and(|lasted| lasted < SOON) {
+        (last * 4).min(QUIET_MOST)
+    } else {
+        QUIET
+    }
+}
+
 fn overlay_worker(rx: Receiver<OverlayCmd>, mut woken: UnixStream) {
+    let mut gamma = Gamma::start();
     let mut overlay: Option<X11Overlay> = None;
+    if gamma.may_return() {
+        // Only for its connection, to look for them.
+        overlay = X11Overlay::create(0);
+    }
+    let mut coat = None;
+    // The window dims the screen, not the colour tables, until when; and
+    // GNOME's overview, which only matters then.
+    let mut window = false;
+    let mut window_until = None;
+    let mut quiet = QUIET;
+    let mut took_over: Option<Instant> = None;
+    let mut overview: Option<Overview> = None;
+    let mut was_open = false;
     let mut next_check = Instant::now() + CHECK;
+    // A new level, and when it may be set.
+    let mut fresh = false;
+    let mut next_step = Instant::now();
     loop {
         loop {
             match rx.try_recv() {
-                Ok(OverlayCmd::Apply(Some(argb))) => {
-                    if overlay.is_none() {
-                        overlay = X11Overlay::create(argb);
-                    }
-                    if let Some(ov) = overlay.as_mut() {
-                        ov.apply(argb);
-                    }
-                }
-                Ok(OverlayCmd::Apply(None)) => {
-                    if let Some(ov) = overlay.as_mut() {
-                        ov.hide();
-                    }
-                }
-                Ok(OverlayCmd::Shutdown) | Err(TryRecvError::Disconnected) => {
-                    if let Some(ov) = overlay.take() {
-                        ov.destroy();
-                    }
-                    return;
+                Ok(OverlayCmd::Apply(argb)) => {
+                    coat = argb;
+                    fresh = true;
                 }
                 Err(TryRecvError::Empty) => break,
+                end => {
+                    let done = match end {
+                        Ok(OverlayCmd::Shutdown(done)) => Some(done),
+                        _ => None,
+                    };
+                    if let Some(ov) = overlay.take() {
+                        gamma.stop(&ov.conn);
+                        ov.destroy();
+                    }
+                    drop(done);
+                    return;
+                }
             }
         }
         let now = Instant::now();
-        if now >= next_check {
-            next_check = now + CHECK;
-            if let Some(ov) = overlay.as_mut() {
-                ov.sync_screen_geometry();
+        if fresh {
+            match coat {
+                None => {
+                    if let Some(ov) = overlay.as_mut() {
+                        gamma.stop(&ov.conn);
+                        ov.hide();
+                    }
+                    gamma = gamma.off();
+                    overview = None;
+                    window = false;
+                    fresh = false;
+                }
+                Some(argb) if overlay.is_none() => {
+                    overlay = X11Overlay::create(argb);
+                    fresh = overlay.is_some();
+                }
+                Some(_) => (),
             }
         }
+        let open = overview.as_ref().is_some_and(Overview::open);
+        if let (Some(ov), Some(argb)) = (overlay.as_mut(), coat) {
+            let mut look = false;
+            // First of all: until it's done, the overview shows bright.
+            if window && open && !was_open {
+                look = gamma.dim(&ov.conn, ov.root);
+            } else if window && !open && gamma.dimming() {
+                gamma.undo(&ov.conn);
+            }
+            if now >= next_check {
+                look = true;
+                ov.sync_screen_geometry();
+            }
+            if fresh && now >= next_step {
+                look = true;
+                fresh = false;
+                next_step = now + STEP;
+                if window {
+                    ov.apply(argb);
+                }
+            }
+            if look {
+                let moved = gamma.refresh(&ov.conn, ov.root, argb, !window || open);
+                if moved {
+                    if !window {
+                        quiet = quiet_after(quiet, took_over.map(|at| now - at));
+                    }
+                    window_until = Some(now + quiet);
+                }
+                let wanted = !gamma.usable() || window_until.is_some_and(|until| now < until);
+                if wanted && !window {
+                    ov.apply(argb);
+                    // It wasn't kept to the screen's size while hidden.
+                    ov.sync_screen_geometry();
+                    gamma.undo(&ov.conn);
+                    overview = Overview::start().ok();
+                    window = true;
+                } else if !wanted && window {
+                    let moved = gamma.refresh(&ov.conn, ov.root, argb, true);
+                    if gamma.usable() && !moved {
+                        ov.hide();
+                        overview = None;
+                        window = false;
+                        took_over = Some(now);
+                    } else {
+                        // Later, then: never both at once until the next look.
+                        window_until = Some(now + quiet);
+                        if !open {
+                            gamma.undo(&ov.conn);
+                        }
+                    }
+                } else if moved && open {
+                    gamma.refresh(&ov.conn, ov.root, argb, true);
+                }
+                next_check = now + if window { CHECK } else { LOOK };
+            }
+        } else if now >= next_check {
+            next_check = now + CHECK;
+            if let Some(ov) = overlay.as_ref() {
+                gamma.mend(&ov.conn);
+            }
+        }
+        was_open = open;
         // Last before it sleeps: every answer above can bring events in.
         if overlay.as_mut().is_some_and(|ov| !ov.keep_on_top()) {
             overlay = None;
+            overview = None;
+            window = false;
+            gamma = gamma.off();
         }
         let x11 = overlay.as_ref().map(|ov| ov.conn.stream().as_raw_fd());
-        sleep(&woken, x11, next_check);
+        let heard = overview.as_ref().map(Overview::fd);
+        let until = if fresh { next_step } else { next_check };
+        sleep(&woken, [x11, heard], until.min(next_check));
         // A command's bytes, all at once; at its end, `rx` says it's over.
         while matches!(woken.read(&mut [0; 64]), Ok(n) if n > 0) {}
     }
 }
 
-/// Wait for a command or the X server, `until` at the latest.
-fn sleep(woken: &UnixStream, x11: Option<RawFd>, until: Instant) {
+/// Wait for a command, the X server or GNOME's overview, `until` at the
+/// latest.
+fn sleep(woken: &UnixStream, others: [Option<RawFd>; 2], until: Instant) {
     let on = |fd| libc::pollfd {
         fd,
         events: libc::POLLIN,
         revents: 0,
     };
     // A descriptor below zero is left out.
-    let mut fds = [on(woken.as_raw_fd()), on(x11.unwrap_or(-1))];
+    let [x11, overview] = others.map(|fd| on(fd.unwrap_or(-1)));
+    let mut fds = [on(woken.as_raw_fd()), x11, overview];
     let ms = until
         .saturating_duration_since(Instant::now())
         .as_millis()
         .min(CHECK.as_millis()) as i32
         + 1;
-    // SAFETY: both descriptors stay open for this poll, and `fds` is a
+    // SAFETY: the descriptors stay open for this poll, and `fds` is a
     // valid array of that length.
     let said = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
     // Unless a signal cut it short, a poll that fails would fail at once
@@ -487,6 +635,24 @@ fn sleep(woken: &UnixStream, x11: Option<RawFd>, until: Instant) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_that_never_stops_setting_colours_is_left_alone_longer() {
+        let soon = Some(Duration::from_secs(5));
+        let mut quiet = QUIET;
+        let mut tries = 0;
+        let mut evening = Duration::ZERO;
+        while evening < Duration::from_secs(6 * 3600) {
+            quiet = quiet_after(quiet, soon);
+            evening += quiet;
+            tries += 1;
+        }
+        assert!(tries < 10, "{tries}");
+        assert_eq!(quiet, QUIET_MOST);
+        // Night Light the next morning, or the first change of all.
+        assert_eq!(quiet_after(quiet, Some(SOON)), QUIET);
+        assert_eq!(quiet_after(QUIET, None), QUIET);
+    }
     use x11rb::protocol::xproto::{ConfigureNotifyEvent, DestroyNotifyEvent, MapNotifyEvent};
 
     #[test]
@@ -532,7 +698,7 @@ mod tests {
         let far = || Instant::now() + CHECK;
         let quick = |woken: &UnixStream| {
             let start = Instant::now();
-            sleep(woken, None, far());
+            sleep(woken, [None, None], far());
             start.elapsed() < CHECK / 2
         };
         wake.write_all(&[1]).unwrap();

@@ -48,9 +48,7 @@ fn hint_kind(key: &str) -> Kind {
 }
 
 impl Type for Hints {
-    fn signature() -> Signature<'static> {
-        Signature::from_static_str_unchecked("a{sv}")
-    }
+    const SIGNATURE: &'static Signature = wire::FIELDS;
 }
 
 impl<'de> serde::Deserialize<'de> for Hints {
@@ -78,9 +76,7 @@ fn gtk_field_kind(key: &str) -> Kind {
 }
 
 impl Type for GtkFields {
-    fn signature() -> Signature<'static> {
-        Signature::from_static_str_unchecked("a{sv}")
-    }
+    const SIGNATURE: &'static Signature = wire::FIELDS;
 }
 
 impl<'de> serde::Deserialize<'de> for GtkFields {
@@ -613,9 +609,7 @@ mod tests {
             b.insert("action".into(), Value::from(action.to_owned()));
             Value::from(b)
         };
-        let mut list = zbus::zvariant::Array::new(
-            zbus::zvariant::Signature::from_static_str_unchecked("a{sv}"),
-        );
+        let mut list = zbus::zvariant::Array::new(wire::FIELDS);
         for (l, a) in [
             ("Install", "app.install"),
             ("Elsewhere", "win.nope"),

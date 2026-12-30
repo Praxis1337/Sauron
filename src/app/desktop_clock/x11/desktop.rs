@@ -142,10 +142,7 @@ fn text_scale(dpi: Option<&str>) -> f32 {
         .map_or(1., |d| (d / 96.).clamp(1., 4.))
 }
 /// The island needs an X11 session.
-pub(in crate::app) fn on_wayland() -> bool {
-    std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
-        || std::env::var_os("WAYLAND_DISPLAY").is_some()
-}
+pub(in crate::app) use sauron::desktop::on_wayland;
 
 impl Desktop {
     pub(super) fn open() -> Result<Self> {

@@ -121,6 +121,13 @@ fn xdg(home: &Path, var: &str, fallback: &str) -> PathBuf {
         .unwrap_or_else(|| home.join(fallback))
 }
 
+/// Whether this is a Wayland session, where X11 programs can't draw over the
+/// desktop nor change the screen's colours.
+pub fn on_wayland() -> bool {
+    std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
+        || std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
 /// The entry in GNOME's app list.
 pub fn launcher_path(home: &Path) -> PathBuf {
     data_home(home).join("applications/sauron.desktop")

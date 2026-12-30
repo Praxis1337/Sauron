@@ -185,7 +185,7 @@ fn the_portal_relay_is_not_a_second_screenshot() {
 #[test]
 fn only_calls_that_start_a_capture_are_watched() {
     let watched = |interface: &str, member: &str| {
-        let call = zbus::Message::method("/", member)
+        let call = zbus::Message::method_call("/", member)
             .and_then(|m| m.interface(interface.to_owned()))
             .and_then(|m| m.build(&()))
             .unwrap();
@@ -208,6 +208,87 @@ fn only_calls_that_start_a_capture_are_watched() {
     assert!(!watched(shot, "SelectArea") && !watched(shot, "FlashArea"));
     assert!(watched("org.freedesktop.portal.Screenshot", "Screenshot"));
     assert!(watched("org.freedesktop.portal.ScreenCast", "Start"));
+}
+
+/// Runs a bus of the test's own at `address`, never the desktop's. None
+/// where dbus-daemon isn't installed.
+fn own_bus(dir: &Path, address: &str) -> Option<std::process::Child> {
+    let socket = dir.join("bus");
+    let _ = fs::remove_file(&socket);
+    let daemon = crate::tools::command("dbus-daemon")
+        .args(["--session", "--nofork", "--nopidfile"])
+        .arg(format!("--address={address}"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    while !socket.exists() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Some(daemon)
+}
+
+#[test]
+fn the_bus_is_watched_again_after_it_cuts_sauron_off() {
+    let dir = std::env::temp_dir().join(format!("sauron-shot-bus-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let address = format!("unix:path={}", dir.join("bus").display());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let heard = std::cell::RefCell::new(Vec::new());
+    // Asks for a screenshot until the watcher hears one. The asker is a
+    // program of its own (dbus-send): Sauron's own requests don't count.
+    let asked = || async {
+        heard.borrow_mut().clear();
+        let start = Instant::now();
+        while heard.borrow().is_empty() && start.elapsed() < Duration::from_secs(10) {
+            let _ = crate::tools::command("dbus-send")
+                .arg(format!("--bus={address}"))
+                .args([
+                    "--type=method_call",
+                    "--dest=org.gnome.Shell.Screenshot",
+                    "/",
+                ])
+                .arg("org.gnome.Shell.Screenshot.Screenshot")
+                .stderr(std::process::Stdio::null())
+                .status();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let heard = heard.borrow();
+        matches!(heard.first(), Some(Event::Shot(_)))
+    };
+    let Some(mut bus) = own_bus(&dir, &address) else {
+        eprintln!("no dbus-daemon here: skipped");
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    };
+    let (before, after) = runtime.block_on(async {
+        let watch = watch_bus(Some(&address), |e| heard.borrow_mut().push(e));
+        let test = async {
+            let before = asked().await;
+            // The bus goes, and Sauron's connection with it.
+            let _ = bus.kill();
+            let _ = bus.wait();
+            let again = own_bus(&dir, &address);
+            let after = asked().await;
+            if let Some(mut again) = again {
+                let _ = again.kill();
+                let _ = again.wait();
+            }
+            (before, after)
+        };
+        tokio::select! {
+            _ = watch => unreachable!("it watches until dropped"),
+            both = test => both,
+        }
+    });
+    let _ = fs::remove_dir_all(&dir);
+    assert!(before, "a request is heard");
+    assert!(after, "and one after the bus came back");
 }
 
 /// Ask GNOME for screenshots while this runs:

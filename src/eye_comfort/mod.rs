@@ -1,9 +1,12 @@
-//! Eyes Comfort: non-gamma screen dimming, gentle color tints, and the
+//! Eyes Comfort: screen dimming, gentle color tints, and the
 //! 20-20-20 eye-break reminder timer.
 //!
-//! - [`overlay`]: lightweight X11 click-through 32-bit ARGB overlay window
-//!   (no hardware gamma changes; automatically destroyed if Sauron exits).
+//! - [`gamma`]: the dimming, through the screen's colour tables, and the
+//!   helper that puts them back should Sauron crash.
+//! - [`overlay`]: the thread that dims the screen, and the click-through X11
+//!   window that does it where the tables can't.
 
+pub mod gamma;
 pub mod overlay;
 
 use std::time::{Duration, Instant};

@@ -35,10 +35,10 @@ tract-onnx = { version = "=0.22.6", default-features = false }
 # Already used by tract-onnx, so it adds no new crates.
 prost = "=0.11.9"
 # Stores the face-unlock password in the desktop keyring (Secret Service over D-Bus).
-secret-service = { version = "=4.0.0", default-features = false, features = ["rt-tokio-crypto-rust"] }
+secret-service = { version = "=5.1.0", default-features = false, features = ["rt-tokio-crypto-rust"] }
 # Watches the session bus for programs asking GNOME for a screenshot.
 # Already used by secret-service, so it adds no new crates.
-zbus = { version = "=4.4.0", default-features = false, features = ["tokio"] }
+zbus = { version = "=5.19.2", default-features = false, features = ["tokio"] }
 # Reads the session bus as a stream, for the notifications on the island.
 # Already used by zbus, so it adds no new crates.
 futures-util = { version = "=0.3.34", default-features = false }

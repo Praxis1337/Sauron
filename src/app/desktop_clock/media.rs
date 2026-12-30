@@ -695,9 +695,7 @@ fn prop_kind(key: &str) -> Kind {
 }
 
 impl Type for Props {
-    fn signature() -> Signature<'static> {
-        Signature::from_static_str_unchecked("a{sv}")
-    }
+    const SIGNATURE: &'static Signature = wire::FIELDS;
 }
 
 impl<'de> serde::Deserialize<'de> for Props {
@@ -1653,7 +1651,7 @@ mod tests {
         all.insert("CanGoNext", Value::from(true));
         all.insert("Metadata", Value::from(meta));
         all.insert("x:blob", Value::from(vec![2u8; 64 << 10]));
-        let msg = zbus::Message::method("/a", "B")
+        let msg = zbus::Message::method_call("/a", "B")
             .unwrap()
             .build(&(all,))
             .unwrap();

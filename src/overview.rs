@@ -1,7 +1,10 @@
-//! Hearing GNOME's overview (the Super key) open and close. GNOME hides
-//! every window while it's open, the island's too, so the island is then
-//! drawn above it instead (`x11/above.rs`). A thread listens to GNOME Shell
-//! on the session bus and wakes the island at once.
+//! Hearing GNOME's overview open and close, however that's done: the Super
+//! key, Activities, the dock's button, a hot corner or a gesture. The app
+//! list is a page of it, so it counts as open there too. GNOME hides every
+//! window meanwhile: the island is then drawn above it instead
+//! (`desktop_clock/x11/above.rs`), and Eyes Comfort dims the screen another
+//! way (`eye_comfort/gamma.rs`). A thread listens to GNOME Shell on the
+//! session bus and wakes whoever started it at once.
 use futures_util::{
     future::{select, Either},
     stream::select_all,
@@ -75,7 +78,7 @@ impl State {
 }
 
 /// The thread listening; dropping it tells it to stop.
-pub(super) struct Overview {
+pub struct Overview {
     state: Arc<State>,
     woken: UnixStream,
     /// The end the thread writes to, kept here too: were it closed when the
@@ -87,7 +90,7 @@ pub(super) struct Overview {
 
 impl Overview {
     /// Never listens in tests: they must not follow the desktop.
-    pub(super) fn start() -> std::io::Result<Self> {
+    pub fn start() -> std::io::Result<Self> {
         let (woken, wake) = UnixStream::pair()?;
         woken.set_nonblocking(true)?;
         wake.set_nonblocking(true)?;
@@ -129,18 +132,18 @@ impl Overview {
     }
 
     /// Whether the overview is open now, on an unlocked screen.
-    pub(super) fn open(&self) -> bool {
+    pub fn open(&self) -> bool {
         while matches!((&self.woken).read(&mut [0; 64]), Ok(n) if n > 0) {}
         self.state.open()
     }
 
     /// Whether the screen is locked: nothing may show over it.
-    pub(super) fn locked(&self) -> bool {
+    pub fn locked(&self) -> bool {
         self.state.locked.load(Ordering::Relaxed)
     }
 
     /// Readable once something changed since [`Overview::open`].
-    pub(super) fn fd(&self) -> RawFd {
+    pub fn fd(&self) -> RawFd {
         self.woken.as_raw_fd()
     }
 }

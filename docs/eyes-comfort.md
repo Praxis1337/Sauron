@@ -2,20 +2,27 @@
 
 > Back to [Documentation Index](README.md)
 
-**Eyes Comfort** helps prevent digital eye strain during long coding sessions without touching your display's hardware gamma or fighting desktop Night Light settings. It combines a click-through translucent screen coat (dimming + optional color tints) with a configurable **20-20-20 eye-break reminder**.
+**Eyes Comfort** helps prevent digital eye strain during long coding sessions without fighting desktop Night Light settings. It combines a translucent screen coat (dimming + optional color tints) with a configurable **20-20-20 eye-break reminder**.
 
 ---
 
-## 1. Non-Gamma Screen Dimming & Color Tints (`src/eye_comfort/`)
+## 1. Screen Dimming & Color Tints (`src/eye_comfort/`)
 
-### How the X11 Overlay Works (`src/eye_comfort/overlay.rs`)
-- Runs a lightweight, dedicated X11 worker thread (`eye-overlay`) using `x11rb` (`shape` + `xfixes` extensions — zero extra runtime dependencies).
-- Creates a single 32-bit TrueColor ARGB `override_redirect` window spanning the entire virtual X11 desktop (`width_in_pixels × height_in_pixels`), covering multi-monitor setups and automatically resyncing when screen geometry changes.
-- Sets an **empty `SK::INPUT` shape** via both `XShape` and `XFixes`, making the overlay **100% click-through** — every mouse click, scroll, drag, and keyboard shortcut passes directly to windows underneath.
-- Sets EWMH hints (`_NET_WM_WINDOW_TYPE_DOCK`, `_NET_WM_STATE_ABOVE`, `_NET_WM_STATE_STICKY`, `_NET_WM_STATE_SKIP_TASKBAR`, `_NET_WM_STATE_SKIP_PAGER`) so it never steals focus or appears in Alt+Tab or the dock.
-- **Covers what opens after it**: a card of the island, a notification or an alert opens above the overlay. The X server says when a window is shown or moved, and the overlay goes back on top at once (at most 30 times a second, so it never races a window that keeps itself on top). GNOME's overview, its own menus and the mouse pointer are drawn above every window, so they stay bright.
-- **Automatic cleanup**: Because the window belongs to Sauron's own X11 connection, closing or crashing Sauron immediately destroys the overlay — you can never be stuck with a dimmed screen.
-- **No gamma changes**: Never modifies `xrandr` / RandR gamma LUTs.
+### Through the screen's colour tables (`src/eye_comfort/gamma.rs`)
+Sauron dims the screen through its colour tables (RandR gamma), from one thread of its own (`eye-overlay`, in `src/eye_comfort/overlay.rs`).
+- **Everything is dimmed**: windows, the island and notifications, and also what GNOME draws above every window: its overview and app list, its menus, Alt+Tab and the lock screen, and on most graphics cards the mouse pointer. Nothing flashes as they open or close.
+- **The colours stay right**: the tables are worked out so that every colour comes out as it would under a see-through coat of the chosen level and tint. Screenshots keep their normal brightness.
+- **Night Light is kept**: its colours are dimmed, and put back exactly. The tables are looked at twice a second. When something else changes them, the window below dims the screen instead until they've stayed unchanged for two and a half minutes, so that each step of Night Light at dusk and dawn doesn't show bright for a moment. A program that sets its colours over and over (Redshift) is left alone for longer each time, up to an hour. Going from one to the other can show for a frame.
+- **Never stuck dimmed**: the X server keeps these tables when a program ends. So what to put back is first written down on the X server (a property of the root window), and a helper (`sauron --eye-guard`, running while the screen is dimmed) puts it back if Sauron crashes or is killed. If the helper is killed too, Sauron does it as it next starts. A table something else changed since is never overwritten. Some games keep the tables as they start and put them back as they end: a dimmed one that comes back exactly as it was is recognised, so the screen isn't dimmed twice. **Not recognised**: a table another program worked out from a dimmed one. Redshift and `xcalib -alter` do that if they start while the screen is dimmed, and it then stays too dark until they end; start them with dimming off.
+
+### The window, where the tables can't be used (`src/eye_comfort/overlay.rs`)
+In a Wayland session, without the helper, on a screen without colour tables, and while Night Light is changing, a window dims the screen:
+- A single 32-bit TrueColor ARGB `override_redirect` window spanning the entire virtual X11 desktop (`width_in_pixels × height_in_pixels`), covering multi-monitor setups and automatically resyncing when screen geometry changes.
+- An **empty `SK::INPUT` shape** via both `XShape` and `XFixes` makes it **100% click-through** — every mouse click, scroll, drag, and keyboard shortcut passes directly to windows underneath.
+- EWMH hints (`_NET_WM_WINDOW_TYPE_DOCK`, `_NET_WM_STATE_ABOVE`, `_NET_WM_STATE_STICKY`, `_NET_WM_STATE_SKIP_TASKBAR`, `_NET_WM_STATE_SKIP_PAGER`) keep it from stealing focus or appearing in Alt+Tab or the dock.
+- **Covers what opens after it**: a card of the island, a notification or an alert opens above the window. The X server says when a window is shown or moved, and it goes back on top at once (at most 30 times a second, so it never races a window that keeps itself on top). GNOME's own menus and the mouse pointer are drawn above every window, so they stay bright.
+- **In GNOME's overview and app list**, which hide every window, the colour tables dim the screen where they can. GNOME Shell says when its overview opens and closes, however that's done ([`src/overview.rs`](../src/overview.rs) listens to `OverviewActive` on the session bus).
+- **Automatic cleanup**: the window belongs to Sauron's own X11 connection, so closing or crashing Sauron destroys it at once.
 
 ### Dimming, Tints & Safety Cap (`src/eye_comfort/mod.rs`)
 - **Dimming intensity (`0–100%` slider)**: Maps linearly to `0.00–0.75` (`MAX_DIM_ALPHA = 0.75`) black dimming opacity for comfortable late-night sessions.
@@ -78,7 +85,9 @@ All Eyes Comfort preferences are saved atomically in `~/.config/sauron/settings.
 | File | Responsibility |
 | --- | --- |
 | [`src/eye_comfort/mod.rs`](../src/eye_comfort/mod.rs) | `EyeTint`, `EyeComfortConfig`, premultiplied ARGB safety clamping (`MAX_DIM_ALPHA`, `MAX_COMBINED_ALPHA`), `BreakTimer` state machine, unit tests |
-| [`src/eye_comfort/overlay.rs`](../src/eye_comfort/overlay.rs) | Dedicated X11 click-through 32-bit ARGB overlay thread (`OverlayHandle`) |
+| [`src/eye_comfort/overlay.rs`](../src/eye_comfort/overlay.rs) | The thread that dims the screen (`OverlayHandle`), and the click-through 32-bit ARGB window for where the colour tables can't be used |
+| [`src/eye_comfort/gamma.rs`](../src/eye_comfort/gamma.rs) | The dimming through the screen's colour tables, and the helper that puts them back (`--eye-guard`) |
+| [`src/overview.rs`](../src/overview.rs) | Hears GNOME's overview open and close, for the dimming and for the island |
 | [`src/eye_popup.rs`](../src/eye_popup.rs) | Standalone `--eye-break` always-on-top 20-second break countdown window, and the `warn` note 30 seconds before |
 | [`src/app/update/eyes.rs`](../src/app/update/eyes.rs) | `EyesState`, dimming/tint/timer message handlers, and break popup lifecycle |
 | [`src/app/desktop_clock/eyes.rs`](../src/app/desktop_clock/eyes.rs), [`paint/eyes.rs`](../src/app/desktop_clock/paint/eyes.rs) | Eyes on the island's pill: what the pointer does there and how it moves, and its drawing |

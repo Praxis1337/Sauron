@@ -1,7 +1,6 @@
 //! The tours over the whole window: the beta intro shown once to someone
 //! new, and What's new after a big update. Soft warm washes drifting over warm charcoal,
-//! drawn live (the same picture as design/welcome/render.py, without a
-//! video file), with the story of Sauron told step by step on top.
+//! drawn live (without a video file), with the story of Sauron told step by step on top.
 
 use iced::widget::image::Handle;
 use std::time::Instant;

@@ -1004,7 +1004,7 @@ pub(super) enum Modal {
         previous: bool,
         index: Option<u8>,
     },
-    /// "How it works" explanation for the 20-20-20 rule and non-gamma dimming.
+    /// "How it works" explanation for the 20-20-20 rule and the dimming.
     EyeRuleInfo,
     /// Disconnecting Attendo: keep or erase the imported hours.
     AttendoDisconnect,

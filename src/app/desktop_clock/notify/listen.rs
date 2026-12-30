@@ -719,7 +719,7 @@ async fn server_name(bus: &zbus::Connection, owner: &str) -> Option<String> {
     let server = zbus::Proxy::new(bus, owner, FDO_PATH, FDO).await.ok()?;
     let asked = server.call_with_flags::<_, _, (String, String, String, String)>(
         "GetServerInformation",
-        zbus::MethodFlags::NoAutoStart.into(),
+        zbus::proxy::MethodFlags::NoAutoStart.into(),
         &(),
     );
     let (name, ..) = tokio::time::timeout(ASK_MOST, asked).await.ok()?.ok()??;
@@ -1040,7 +1040,7 @@ mod tests {
             hints,
             -1i32,
         );
-        zbus::Message::method("/org/freedesktop/Notifications", "Notify")
+        zbus::Message::method_call("/org/freedesktop/Notifications", "Notify")
             .unwrap()
             .interface("org.freedesktop.Notifications")
             .unwrap()
@@ -1058,7 +1058,8 @@ mod tests {
                 .add_field(8i32)
                 .add_field(3i32)
                 .add_field(data)
-                .build(),
+                .build()
+                .unwrap(),
         )
     }
 
@@ -1114,7 +1115,7 @@ mod tests {
                 hints,
                 -1i32,
             );
-            zbus::Message::method("/org/freedesktop/Notifications", "Notify")
+            zbus::Message::method_call("/org/freedesktop/Notifications", "Notify")
                 .unwrap()
                 .interface("org.freedesktop.Notifications")
                 .unwrap()
@@ -1156,7 +1157,7 @@ mod tests {
     fn a_gtk_app_id_that_is_a_path_is_refused() {
         let call = |app: &str| {
             let fields: HashMap<&str, Value> = [("title", Value::from("Hi"))].into();
-            zbus::Message::method("/org/gtk/Notifications", "AddNotification")
+            zbus::Message::method_call("/org/gtk/Notifications", "AddNotification")
                 .unwrap()
                 .interface("org.gtk.Notifications")
                 .unwrap()
@@ -1646,7 +1647,7 @@ mod tests {
                         if header.message_type() == zbus::message::Type::MethodCall
                             && header.member().map(|m| m.as_str()) == Some("GetServerInformation")
                         {
-                            let _ = conn.reply(&msg, &(name, "GNOME", "42", "1.2")).await;
+                            let _ = conn.reply(&header, &(name, "GNOME", "42", "1.2")).await;
                         }
                     }
                 });
