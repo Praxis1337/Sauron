@@ -87,6 +87,29 @@ pub fn as_tall_as_said<C: Card>(c: &C) {
     assert!(end <= c.height());
 }
 
+/// The solid button, the one to press, comes last in its row.
+pub fn main_button_is_last<C: Card>(c: &C) {
+    let shown = c.layer();
+    let row = *shown.bands.last().unwrap();
+    let top = MARGIN + shown.room.top_of(shown.height) + row.y + (row.h - BUTTON_H) / 2.;
+    // Near a button's top there's only its fill: its words are lower.
+    let y = top as u32 + 6;
+    let img = shown.img.expect("a picture of the card");
+    let there = |x| img.pixel(x, y).map_or(0, |p| p.alpha());
+    let last = |least| (0..img.width()).rev().find(|&x| there(x) > least);
+    let (solid, any) = (last(250).expect("a solid button"), last(0).unwrap());
+    // Its round edge is a little soft.
+    assert!(
+        any - solid <= 3,
+        "a button at {any} is after it, at {solid}"
+    );
+}
+
+#[test]
+fn every_button_s_name_is_semibold() {
+    assert_eq!(NAMES, Weight::Semibold);
+}
+
 #[test]
 fn every_card_is_told_how_to_look() {
     for calm in [true, false] {

@@ -4,7 +4,7 @@ use iced::{
         widget::{Operation, Tree},
         Clipboard, Layout, Shell, Widget,
     },
-    Element, Event, Length, Rectangle, Renderer, Size, Theme,
+    window, Element, Event, Length, Rectangle, Renderer, Size, Theme,
 };
 
 /// A full-window dialog owns pointer, keyboard, and focus events while visible.
@@ -70,7 +70,22 @@ impl<'a, M: 'a> Widget<M, Theme, Renderer> for Layers<'a, M> {
         s: &mut Shell<'_, M>,
         v: &Rectangle,
     ) {
-        // Only the dialog hears events; the window behind it is inert.
+        // Only the dialog hears events; the window behind it is inert. But
+        // buttons learn how to look when a frame starts: without that they'd
+        // all look as if they can't be pressed.
+        if matches!(e, Event::Window(window::Event::RedrawRequested(_))) {
+            let mut unheard = Vec::new();
+            self.base.as_widget_mut().update(
+                &mut t.children[0],
+                e,
+                l.children().next().unwrap(),
+                mouse::Cursor::Unavailable,
+                r,
+                b,
+                &mut Shell::new(&mut unheard),
+                v,
+            );
+        }
         self.dialog.as_widget_mut().update(
             &mut t.children[1],
             e,

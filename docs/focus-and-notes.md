@@ -10,7 +10,7 @@ A timer, a task board and notes, all kept as plain Markdown files, so an Obsidia
 
 - They are in one folder: `<vault>/Sauron/` when an Obsidian vault is connected, else Sauron's own `focus/` data folder. Sauron never writes outside it.
 - Tasks live in one `Tasks.md`. Every other `.md` file is a note. The header of [`src/focus/mod.rs`](../src/focus/mod.rs) describes the format. What Sauron doesn't use in `Tasks.md` is kept as it was.
-- A deleted note goes to the folder's `.trash`, where Obsidian keeps its own, and can be restored.
+- A deleted note goes to the folder's `.trash`, where Obsidian keeps its own, and can be restored. Deleting takes two presses, and the second only counts half a second after the first, so a double-click never deletes anything.
 
 ## 2. When edits are saved
 

@@ -386,19 +386,14 @@ impl App {
                 (!self.busy).then_some(Msg::LockAll),
             ));
         }
-        actions = actions.push(link(
-            k,
-            "Activity log",
-            crate::theme::link_ink(k),
-            Msg::OpenAuditLog,
-        ));
+        actions = actions.push(link(k, "Activity log", Some(Msg::OpenAuditLog)));
         // The card has the way back on: what waits can still be cleared.
         if !self.c.monitoring && self.to_review() > 0 {
-            actions = actions.push(link(k, "Mark as seen", k.secondary, Msg::Ack));
+            actions = actions.push(quiet_link(k, "Mark as seen", Some(Msg::Ack)));
         }
         if self.active() {
             let pause = Msg::Toggle(Switch::Monitoring, false);
-            actions = actions.push(link(k, "Pause checks", k.secondary, pause));
+            actions = actions.push(quiet_link(k, "Pause checks", Some(pause)));
         }
         let page = column![
             page_intro(k, "Monitor", "What Sauron keeps an eye on for you."),
@@ -473,17 +468,6 @@ fn tile<'a>(
         .padding(18)
         .on_press(msg)
         .style(button_paint(amber, Btn::Tile(alert)))
-        .into()
-}
-
-/// Only words that can be pressed.
-fn link<'a>(k: Colors, words: &str, ink: Color, msg: Msg) -> El<'a> {
-    let k = Colors {
-        secondary: ink,
-        ..k
-    };
-    btn(k, Btn::Plain, None, words, Some(msg))
-        .padding([7, 4])
         .into()
 }
 

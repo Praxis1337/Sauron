@@ -193,9 +193,15 @@ impl App {
                 stop("Turn some or all of them back into normal files."),
             ]
         } else {
+            // Solid, unless the notice above has "Install", solid too.
+            let kind = if self.install_first() {
+                Btn::Push
+            } else {
+                Btn::Primary
+            };
             let protect = btn(
                 k,
-                Btn::Primary,
+                kind,
                 None,
                 "Protect…",
                 idle.then_some(Msg::BrowserGuide(None)),

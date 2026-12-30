@@ -1,27 +1,35 @@
 //! Controls: buttons, the on/off switch, text fields and segmented controls.
 
 use super::super::El;
-use super::ease_in_out;
+use super::{ease_in_out, steady::steady};
 use crate::{
     app::Msg,
     icons::{icon, Icon},
-    theme::{alpha, button_paint, entry_paint, fill, rgb, slide_paint, ui_font, Btn, Colors},
+    theme::{
+        alpha, button_paint, entry_paint, fill, icon_paint, link_paint, rgb, slide_paint, ui_font,
+        Btn, Colors,
+    },
 };
 use iced::{
     alignment,
     font::Weight,
-    widget::{button, container, row, text, text_input, Row, Space},
+    widget::{button, container, row, text, text_input, Button, Row, Space},
     Alignment, Color, Length, Theme,
 };
 
+/// The room round the words of a small button, for tight rows. Every other
+/// button keeps [`btn`]'s own.
+pub(in crate::app::view) const SMALL: [u16; 2] = [4, 12];
+
+/// The app's one button: round, its words semibold.
 pub(in crate::app::view) fn btn<'a>(
     k: Colors,
     kind: Btn,
     glyph: Option<Icon>,
     s: &str,
     msg: Option<Msg>,
-) -> iced::widget::Button<'a, Msg> {
-    button(btn_words(k, kind, glyph, s, msg.is_some()))
+) -> Button<'a, Msg> {
+    button(btn_words(glyph, s))
         .on_press_maybe(msg)
         .padding([7, 16])
         .style(button_paint(k, kind))
@@ -34,24 +42,37 @@ pub(in crate::app::view) fn btn_wide<'a>(
     glyph: Option<Icon>,
     s: &str,
     msg: Option<Msg>,
-) -> iced::widget::Button<'a, Msg> {
-    let words = btn_words(k, kind, glyph, s, msg.is_some());
-    button(container(words).center_x(Length::Fill))
+) -> Button<'a, Msg> {
+    button(container(btn_words(glyph, s)).center_x(Length::Fill))
         .on_press_maybe(msg)
         .padding([7, 16])
         .style(button_paint(k, kind))
 }
 
-/// A button's icon and name. One that can't be pressed (`on` is false) fades
-/// whole: its style fades the name, so the icon has to fade here.
-fn btn_words<'a>(k: Colors, kind: Btn, glyph: Option<Icon>, s: &str, on: bool) -> Row<'a, Msg> {
-    let fg = match kind {
-        Btn::Primary | Btn::Destructive => alpha(Color::WHITE, k.window.a),
-        _ => k.text,
-    };
+/// [`btn`] for a name that changes: always as wide as the widest of `s` and
+/// `others`, so it and what's beside it stay where they are.
+pub(in crate::app::view) fn btn_steady<'a>(
+    k: Colors,
+    kind: Btn,
+    glyph: Option<Icon>,
+    s: &str,
+    others: &[&str],
+    msg: Option<Msg>,
+) -> Button<'a, Msg> {
+    let others = others.iter().map(|s| btn_words(glyph, s).into());
+    button(steady(btn_words(glyph, s), others))
+        .on_press_maybe(msg)
+        .padding([7, 16])
+        .style(button_paint(k, kind))
+}
+
+/// A button's icon and name. They have no colour of their own: it comes from
+/// the button's style, so they change with it when it's pointed at or can't
+/// be pressed.
+fn btn_words<'a>(glyph: Option<Icon>, s: &str) -> Row<'a, Msg> {
     let mut content = Row::new().spacing(5).align_y(Alignment::Center);
     if let Some(g) = glyph {
-        content = content.push(icon(g, 13).color(if on { fg } else { alpha(fg, 0.4) }));
+        content = content.push(icon(g, 13));
     }
     if !s.is_empty() {
         content = content.push(
@@ -62,6 +83,38 @@ fn btn_words<'a>(k: Colors, kind: Btn, glyph: Option<Icon>, s: &str, on: bool) -
         );
     }
     content
+}
+
+/// Only words, to press.
+pub(in crate::app::view) fn link<'a>(k: Colors, s: &str, msg: Option<Msg>) -> Button<'a, Msg> {
+    button(btn_words(None, s))
+        .on_press_maybe(msg)
+        .padding([5, 4])
+        .style(link_paint(k, false))
+}
+
+/// [`link`] for what matters less: grey until it's pointed at.
+pub(in crate::app::view) fn quiet_link<'a>(
+    k: Colors,
+    s: &str,
+    msg: Option<Msg>,
+) -> Button<'a, Msg> {
+    link(k, s, msg).style(link_paint(k, true))
+}
+
+/// Only an icon, to press. However small it's drawn, there's room to hit it.
+pub(in crate::app::view) fn icon_btn<'a>(
+    k: Colors,
+    glyph: Icon,
+    size: u16,
+    msg: Option<Msg>,
+) -> Button<'a, Msg> {
+    button(container(icon(glyph, size)).center(Length::Fill))
+        .on_press_maybe(msg)
+        .width(24)
+        .height(24)
+        .padding(0)
+        .style(icon_paint(k))
 }
 
 /// An on/off switch whose knob slides and whose colour blends to the
@@ -104,7 +157,7 @@ pub(in crate::app::view) fn switch<'a>(
                 ..Default::default()
             },
             shadow: iced::Shadow {
-                color: Color::from_rgba(0., 0., 0., 0.30),
+                color: Color::from_rgba(0., 0., 0., 0.30 * left),
                 offset: iced::Vector::new(0., 1.),
                 blur_radius: 3.,
             },
@@ -180,7 +233,6 @@ fn segment_control<'a>(
             button(
                 text(name)
                     .size(12)
-                    .color(if on { k.text } else { k.secondary })
                     .font(ui_font(if on { Weight::Semibold } else { Weight::Medium }))
                     .width(Length::Fill)
                     .align_x(alignment::Horizontal::Center),
@@ -188,7 +240,14 @@ fn segment_control<'a>(
             .width(seg)
             .padding([5, 0])
             .on_press(msg)
-            .style(|_: &Theme, _| button::Style::default()),
+            .style(move |_: &Theme, status| button::Style {
+                text_color: match status {
+                    button::Status::Hovered | button::Status::Pressed => k.text,
+                    _ if on => k.text,
+                    _ => k.secondary,
+                },
+                ..Default::default()
+            }),
         );
     }
     // The labels set the size; the pill slides underneath them when one is
@@ -248,4 +307,43 @@ pub(in crate::app::view) fn slide<'a>(k: Colors, at: u8, msg: fn(u8) -> Msg) -> 
         .step(1u8)
         .style(slide_paint(k))
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glass_card::tests::renderer;
+    use iced::advanced::{layout::Limits, widget::Tree};
+    use iced::Size;
+    use sauron::config::ThemeMode;
+
+    fn size<'a>(one: impl Into<El<'a>>) -> Size {
+        let mut one = one.into();
+        let mut tree = Tree::new(&one);
+        let room = Limits::new(Size::ZERO, Size::new(600., 200.));
+        let node = one.as_widget_mut().layout(&mut tree, &renderer(), &room);
+        node.size()
+    }
+
+    #[test]
+    fn a_name_that_changes_never_changes_the_button() {
+        let k = Colors::new(ThemeMode::Dark);
+        let names = ["Check", "Checking for a new version…", "Stop"];
+        let one = |s: &str| btn_steady(k, Btn::Push, Some(Icon::Check), s, &names, None);
+        let all = names.map(|s| size(one(s)));
+        assert!(all.iter().all(|s| *s == all[0]), "{all:?}");
+        // No wider than the longest needs, and as tall as any other.
+        assert_eq!(
+            all[0],
+            size(btn(k, Btn::Push, Some(Icon::Check), names[1], None))
+        );
+    }
+
+    #[test]
+    fn small_ones_have_room_to_be_hit() {
+        let k = Colors::new(ThemeMode::Dark);
+        assert_eq!(size(icon_btn(k, Icon::X, 9, None)), Size::new(24., 24.));
+        assert!(size(link(k, "Clear", None)).height >= 24.);
+        assert!(size(btn(k, Btn::Push, None, "Add", None).padding(SMALL)).height >= 24.);
+    }
 }

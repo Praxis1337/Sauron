@@ -25,13 +25,13 @@ use crate::{
     },
     icons::{icon, Icon},
     layers::clean_canvas,
-    theme::{button_paint, fill, mix, pad, Btn, Colors},
+    theme::{button_paint, fill, icon_paint, mix, pad, Btn, Colors},
 };
 use chrono::{Datelike, Duration, NaiveDate};
 pub(in crate::app::view) use drawings::format_clock as clock;
 use drawings::{format_clock, GoalRing};
 use iced::{
-    widget::{button, canvas, column, container, mouse_area, row, Column, Row, Space},
+    widget::{button, canvas, column, container, mouse_area, row, text, Column, Row, Space},
     Alignment, Border, Length,
 };
 use sauron::logtime::{format_hm, WEEKDAY_NAMES};
@@ -145,7 +145,7 @@ impl App {
         )
         .padding([5, 6])
         .width(Length::FillPortion(43))
-        .style(button_paint(k, Btn::Plain))
+        .style(button_paint(k, Btn::Nav(false)))
         .on_press(Msg::LogTimeSelectDay(None));
         let weekly = button(
             row![
@@ -170,7 +170,7 @@ impl App {
         )
         .padding(pad(5., 6., 5., if narrow { 10. } else { 36. }))
         .width(Length::FillPortion(57))
-        .style(button_paint(k, Btn::Plain))
+        .style(button_paint(k, Btn::Nav(false)))
         .on_press(Msg::LogTimeClock);
         let pair = row![
             today,
@@ -256,26 +256,25 @@ impl App {
                 })
             )
         };
-        let mut header = row![strong(title, 15, k.text)]
-            .spacing(6)
-            .align_y(Alignment::Center);
+        // The arrows come before the dates, so they stay put when those
+        // change.
+        let mut header = Row::new().spacing(6).align_y(Alignment::Center);
         if !month {
             for (glyph, range, enabled) in [
                 ("‹", LogRange::Previous, !previous),
                 ("›", LogRange::Week, previous),
             ] {
                 header = header.push(
-                    button(label(
-                        glyph,
-                        19,
-                        if enabled { k.secondary } else { k.tertiary },
-                    ))
-                    .padding([0, 7])
-                    .style(button_paint(k, Btn::Plain))
-                    .on_press_maybe(enabled.then_some(Msg::LogTimeRange(range))),
+                    button(container(text(glyph).size(19).line_height(1.)).center(Length::Fill))
+                        .width(24)
+                        .height(24)
+                        .padding(0)
+                        .style(icon_paint(k))
+                        .on_press_maybe(enabled.then_some(Msg::LogTimeRange(range))),
                 );
             }
         }
+        let header = header.push(strong(title, 15, k.text));
         let controls = chart_segments(
             k,
             vec![
@@ -285,7 +284,9 @@ impl App {
             self.slid("log-range"),
             148.,
         );
-        let height = (self.window_size.height - 440.).clamp(108., 196.);
+        // A month's days need more height than the bars do.
+        let least = if month { 144. } else { 108. };
+        let height = (self.window_size.height - 440.).clamp(least, 196.);
         let chart = if month {
             self.month_calendar(k, today, height, hours)
         } else if previous {

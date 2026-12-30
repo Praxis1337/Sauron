@@ -4,24 +4,27 @@
 //! - `controls`: buttons, switches, text fields, segmented controls.
 //! - `glyphs`: canvas glyphs, the spinner.
 //! - `one_line`: text that ends in "…" when it doesn't fit.
+//! - `steady`: words that change without moving what's beside them.
 
 mod controls;
 mod glyphs;
 mod one_line;
+mod steady;
 
 pub(super) use controls::*;
 pub(super) use glyphs::*;
 pub(super) use one_line::one_line;
+pub(super) use steady::steady;
 
 use super::super::{glass, types::Switch, Msg};
 use super::El;
 use crate::{
     icons::{icon, Icon},
-    theme::{alpha, boxed, button_paint, fill, pad, rgb, ui_font, Btn, Colors},
+    theme::{alpha, boxed, fill, pad, rgb, ui_font, Colors},
 };
 use iced::{
     font::Weight,
-    widget::{button, column, container, row, text, Column, Row, Space},
+    widget::{column, container, row, text, Column, Row, Space},
     Alignment, Color, Length,
 };
 use std::{path::Path, time::Instant};
@@ -423,20 +426,10 @@ pub(in crate::app::view) fn message_bar<'a>(
         .spacing(8)
         .align_y(Alignment::Center);
     if let Some((name, msg)) = action {
-        line = line.push(
-            button(strong(name.to_string(), 13, color))
-                .padding([2, 4])
-                .on_press(msg)
-                .style(button_paint(k, Btn::Plain)),
-        );
+        line = line.push(link(k, name, Some(msg)));
     }
     if let Some(msg) = dismiss {
-        line = line.push(
-            button(icon(Icon::X, 12).color(k.tertiary))
-                .padding([4, 6])
-                .on_press(msg)
-                .style(button_paint(k, Btn::Plain)),
-        );
+        line = line.push(icon_btn(k, Icon::X, 12, Some(msg)));
     }
     container(line)
         .width(Length::Fill)

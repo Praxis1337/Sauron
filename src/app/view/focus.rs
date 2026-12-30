@@ -8,8 +8,8 @@
 
 use super::{
     widgets::{
-        btn, caps, count_pill, dot, ease_out, fill_w, label, mono, page_intro, section_title,
-        segmented, serif, since, strong, thin_bar,
+        btn, btn_steady, caps, count_pill, dot, ease_out, fill_w, icon_btn, label, mono, one_line,
+        page_intro, section_title, segmented, serif, since, strong, thin_bar, SMALL,
     },
     El, MAX_CONTENT_WIDE,
 };
@@ -25,13 +25,16 @@ use crate::{
     },
     icons::{icon, Icon},
     layers::clean_canvas,
-    theme::{alpha, boxed, button_paint, fill, mix, pad, rgb, Btn, Colors},
+    theme::{
+        alpha, boxed, button_paint, fill, icon_paint, link_ink, link_paint, mix, pad, rgb, Btn,
+        Colors,
+    },
 };
 use iced::{
     alignment, mouse,
     widget::{
         button, canvas, column, container, mouse_area, pin, rich_text, row, scrollable, span, text,
-        text_editor, text_input, Column, Row, Space, Stack,
+        text_editor, text_input, Button, Column, Row, Space, Stack,
     },
     Alignment, Color, Element, Length, Point, Radians, Rectangle, Renderer, Theme,
 };
@@ -409,9 +412,11 @@ fn card_style(k: Colors) -> impl Fn(&Theme) -> container::Style + Copy {
 }
 
 /// A round check button.
-fn check<'a>(k: Colors, done: bool, msg: Msg) -> El<'a> {
+pub(super) fn check<'a>(k: Colors, done: bool, msg: Option<Msg>) -> El<'a> {
+    let k = if msg.is_none() { k.faded(0.5) } else { k };
     let inner: El<'a> = if done {
-        icon(Icon::Check, 10).color(Color::WHITE).into()
+        let white = alpha(Color::WHITE, k.window.a);
+        icon(Icon::Check, 10).color(white).into()
     } else {
         Space::new().into()
     };
@@ -429,14 +434,14 @@ fn check<'a>(k: Colors, done: bool, msg: Msg) -> El<'a> {
             )),
     )
     .padding(0)
-    .on_press(msg)
+    .on_press_maybe(msg)
     .style(button_paint(k, Btn::Plain))
     .into()
 }
 
 /// The same with a soft glow around it, as strong as `light`.
 fn glowing_check<'a>(k: Colors, done: bool, light: Light, msg: Msg) -> El<'a> {
-    container(check(k, done, msg))
+    container(check(k, done, Some(msg)))
         .style(move |_: &Theme| container::Style {
             border: iced::Border {
                 radius: 9.into(),
@@ -474,13 +479,50 @@ fn boxed_light(k: Colors, light: Light) -> container::Style {
     }
 }
 
-fn small<'a>(k: Colors, s: &str, msg: Option<Msg>) -> El<'a> {
-    button(text(s.to_string()).size(11))
-        .padding([3, 10])
-        .on_press_maybe(msg)
-        .style(button_paint(k, Btn::Push))
-        .into()
+/// The small button beside a field, or in a tight row.
+fn small<'a>(k: Colors, s: &str, msg: Option<Msg>) -> Button<'a, Msg> {
+    btn(k, Btn::Push, None, s, msg).padding(SMALL)
 }
+
+/// "‹" or "›", to press.
+fn arrow<'a>(k: Colors, sign: &'static str, msg: Msg) -> Button<'a, Msg> {
+    button(container(text(sign).size(16)).center(Length::Fill))
+        .on_press(msg)
+        .width(24)
+        .height(24)
+        .padding(0)
+        .style(icon_paint(k))
+}
+
+/// Starts or pauses the timer: only its sign, where a name has no room.
+fn play_btn<'a>(k: Colors, running: bool) -> Button<'a, Msg> {
+    let glyph = if running { Icon::Pause } else { Icon::Play };
+    icon_btn(k, glyph, 12, Some(f(FocusMsg::Toggle)))
+        .width(28)
+        .height(28)
+        .style(button_paint(k, Btn::Push))
+}
+
+/// Whether a button is pointed at. It stays lit while it's held down.
+fn lit(status: button::Status) -> bool {
+    matches!(status, button::Status::Hovered | button::Status::Pressed)
+}
+
+/// A row to press, in a menu or a list: it lights up under the pointer, and
+/// stays lit while it's the one chosen.
+fn row_paint(k: Colors, chosen: bool) -> impl Fn(&Theme, button::Status) -> button::Style + Copy {
+    move |_, st| button::Style {
+        background: (chosen || lit(st)).then(|| alpha(k.track, 0.8).into()),
+        border: iced::Border {
+            radius: 8.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// What the lengths a sprint can be picked from are called, in order.
+const SPRINT_NAMES: [&str; SPRINT_PRESETS.len()] = ["25m", "45m", "60m", "90m"];
 
 /// The inspector's width (a little less in a narrow window), and the slim
 /// rail it folds to.
@@ -507,47 +549,61 @@ fn rule<'a>(k: Colors) -> El<'a> {
         .into()
 }
 
-/// A pill in the toolbar (a list filter, + List).
+/// A pill to pick something with: a list, a day, a linked note. `on` while
+/// it's the one picked. Its words take their colour from the pill.
+fn chip<'a>(k: Colors, on: bool, words: impl Into<El<'a>>, msg: Option<Msg>) -> Button<'a, Msg> {
+    button(container(words).center_y(Length::Fill))
+        .height(26)
+        .padding([0, 10])
+        .on_press_maybe(msg)
+        .style(chip_style(k, on))
+}
+
 fn chip_style(k: Colors, on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, st| {
-        let hover = matches!(st, button::Status::Hovered | button::Status::Pressed);
+        let hover = lit(st);
+        let left = if matches!(st, button::Status::Disabled) {
+            0.5
+        } else {
+            1.
+        };
+        let ground = match (on, hover) {
+            (true, true) => alpha(k.accent, if k.dark { 0.20 } else { 0.14 }),
+            (true, false) => alpha(k.accent, if k.dark { 0.16 } else { 0.10 }),
+            (false, true) => alpha(k.track, 0.65),
+            (false, false) => k.card,
+        };
+        let edge = if on {
+            alpha(k.accent, 0.38)
+        } else {
+            k.card_edge
+        };
+        let ink = if on || hover { k.text } else { k.secondary };
         button::Style {
-            background: Some(
-                if on {
-                    alpha(
-                        k.accent,
-                        if k.dark {
-                            if hover {
-                                0.20
-                            } else {
-                                0.16
-                            }
-                        } else if hover {
-                            0.14
-                        } else {
-                            0.10
-                        },
-                    )
-                } else if hover {
-                    alpha(k.track, 0.65)
-                } else {
-                    k.card
-                }
-                .into(),
-            ),
+            background: Some(alpha(ground, left).into()),
             border: iced::Border {
-                color: if on {
-                    alpha(k.accent, 0.38)
-                } else {
-                    k.card_edge
-                },
+                color: alpha(edge, left),
                 width: 1.,
                 radius: 999.into(),
             },
-            text_color: k.text,
+            text_color: alpha(ink, left),
             ..Default::default()
         }
     }
+}
+
+/// A chip that opens the note called `name`.
+fn note_chip<'a>(k: Colors, name: &str, msg: Msg) -> Button<'a, Msg> {
+    let words = row![
+        icon(Icon::FileText, 11).color(k.accent),
+        text(name.to_owned())
+            .size(12)
+            .wrapping(text::Wrapping::None),
+    ]
+    .spacing(5)
+    .align_y(Alignment::Center);
+    // A long name is cut inside its pill, never written over what's beside it.
+    chip(k, false, container(words).clip(true), Some(msg))
 }
 
 /// Human-friendly remaining time for a `YYYY-MM-DD` task deadline.
@@ -658,8 +714,7 @@ impl App {
                 Some(Icon::Plus),
                 "New task",
                 (!paused).then(|| f(FocusMsg::CreateTask(None)))
-            )
-            .padding([6, 14]),
+            ),
         ]
         .spacing(16)
         .align_y(Alignment::End);
@@ -791,6 +846,8 @@ impl App {
     /// The lists filter bar and the inspector's button.
     fn focus_toolbar(&self, k: Colors) -> El<'_> {
         let fo = &self.focus;
+        // Paused, nothing here can change a list: only the filters work.
+        let paused = self.tasks_paused();
         let mut chips = Row::new().spacing(6).align_y(Alignment::Center);
         chips = chips.push(self.focus_list_chip(k, None));
         for tag in fo.lists() {
@@ -807,29 +864,21 @@ impl App {
                         .padding([4, 8])
                         .width(120)
                         .style(crate::theme::entry_paint(k)),
-                    small(k, "Add", Some(f(FocusMsg::AddList))),
-                    button(icon(Icon::X, 11).color(k.tertiary))
-                        .padding([4, 5])
-                        .on_press(f(FocusMsg::StartAddList(false)))
-                        .style(button_paint(k, Btn::Plain)),
+                    small(k, "Add", (!paused).then(|| f(FocusMsg::AddList))),
+                    icon_btn(k, Icon::X, 11, Some(f(FocusMsg::StartAddList(false)))),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
             );
         } else {
-            chips = chips.push(
-                button(
-                    row![
-                        icon(Icon::Plus, 11).color(k.tertiary),
-                        text("List").size(12).color(k.secondary),
-                    ]
+            chips = chips.push(chip(
+                k,
+                false,
+                row![icon(Icon::Plus, 11), text("List").size(12)]
                     .spacing(5)
                     .align_y(Alignment::Center),
-                )
-                .padding([4, 10])
-                .on_press(f(FocusMsg::StartAddList(true)))
-                .style(chip_style(k, false)),
-            );
+                (!paused).then(|| f(FocusMsg::StartAddList(true))),
+            ));
         }
         let middle: El<'_> = scrollable(chips)
             .style(crate::theme::rail(k))
@@ -858,9 +907,7 @@ impl App {
             .padding([6, 7])
             .on_press(f(FocusMsg::Inspector(!open)))
             .style(move |_: &Theme, st| button::Style {
-                background: (open
-                    || matches!(st, button::Status::Hovered | button::Status::Pressed))
-                .then(|| alpha(k.track, 0.9).into()),
+                background: (open || lit(st)).then(|| alpha(k.track, 0.9).into()),
                 border: iced::Border {
                     radius: 8.into(),
                     ..Default::default()
@@ -888,29 +935,24 @@ impl App {
         };
         let mut r = row![
             dot(c, 7.),
-            text(name)
-                .size(12)
-                .color(if on { k.text } else { k.secondary })
-                .wrapping(text::Wrapping::None),
+            text(name).size(12).wrapping(text::Wrapping::None),
             label(n, 11, k.tertiary),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
+        // The × has its own room round it, so the pill ends close after it.
+        let mut end = 10.;
         if let Some(t) = tag
             .as_deref()
             .filter(|t| on && fo.is_removable_empty_list(t))
         {
-            r = r.push(
-                button(icon(Icon::X, 10).color(k.tertiary))
-                    .padding([1, 2])
-                    .on_press(f(FocusMsg::RemoveList(t.to_string())))
-                    .style(button_paint(k, Btn::Plain)),
-            );
+            let remove = f(FocusMsg::RemoveList(t.to_string()));
+            let paused = self.tasks_paused();
+            r = r.push(icon_btn(k, Icon::X, 10, (!paused).then_some(remove)));
+            end = 1.;
         }
-        button(r)
-            .padding([4, 10])
-            .on_press(f(FocusMsg::List(tag)))
-            .style(chip_style(k, on))
+        chip(k, on, r, Some(f(FocusMsg::List(tag))))
+            .padding(pad(0., end, 0., 10.))
             .into()
     }
 
@@ -977,41 +1019,25 @@ impl App {
             ]
             .spacing(6)
             .align_y(Alignment::Center)
-            .height(24);
+            .height(26);
             if s != Section::Done {
-                header = header.push(
-                    button(icon(Icon::Plus, 12).color(k.secondary))
-                        .padding([4, 6])
-                        .on_press(f(FocusMsg::CreateTask(Some(s))))
-                        .style(button_paint(k, Btn::Plain)),
-                );
+                let add = f(FocusMsg::CreateTask(Some(s)));
+                header = header.push(icon_btn(k, Icon::Plus, 12, Some(add)));
             }
             if s == Section::Done && !items.is_empty() {
-                let n = items.len();
+                // Not red: archived tasks can be brought back.
+                let sure = format!("Clear {}", items.len());
+                let name = if clear_armed { sure.as_str() } else { "Clear" };
                 header = header.push(
-                    button(
-                        text(if clear_armed {
-                            format!("Archive {n}")
-                        } else {
-                            "Clear".into()
-                        })
-                        .size(11)
-                        .color(if clear_armed {
-                            Color::WHITE
-                        } else {
-                            k.secondary
-                        }),
-                    )
-                    .padding([3, 9])
-                    .on_press(f(FocusMsg::ClearDone))
-                    .style(button_paint(
+                    btn_steady(
                         k,
-                        if clear_armed {
-                            Btn::Destructive
-                        } else {
-                            Btn::Push
-                        },
-                    )),
+                        Btn::Push,
+                        None,
+                        name,
+                        &["Clear", &sure],
+                        Some(f(FocusMsg::ClearDone)),
+                    )
+                    .padding(SMALL),
                 );
             }
             let mut cards = Column::new().spacing(8);
@@ -1122,15 +1148,8 @@ impl App {
                             .padding([6, 8])
                             .style(crate::theme::entry_paint(k)),
                         row![
-                            btn(
-                                k,
-                                Btn::Push,
-                                Some(Icon::Check),
-                                "Add",
-                                can_save.then(|| f(FocusMsg::FinishInlineTitle))
-                            )
-                            .padding([4, 10]),
                             small(k, "Cancel", Some(f(FocusMsg::CancelInlineTitle))),
+                            small(k, "Add", can_save.then(|| f(FocusMsg::FinishInlineTitle))),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center),
@@ -1226,16 +1245,13 @@ impl App {
             Section::Now => Some(Section::Done),
             Section::Done => None,
         };
-        for (glyph, to) in [("‹", back), ("›", on)] {
+        let mut arrows = Row::new();
+        for (sign, to) in [("‹", back), ("›", on)] {
             if let Some(to) = to {
-                meta_row = meta_row.push(
-                    button(text(glyph).size(14).color(k.secondary))
-                        .padding([0, 6])
-                        .on_press(f(FocusMsg::Move(t.id, to)))
-                        .style(button_paint(k, Btn::Plain)),
-                );
+                arrows = arrows.push(arrow(k, sign, f(FocusMsg::Move(t.id, to))));
             }
         }
+        meta_row = meta_row.push(arrows);
         let mut c = column![top].spacing(6);
         if !done {
             if let Some(first_line) = t.description.lines().map(str::trim).find(|l| !l.is_empty()) {
@@ -1254,37 +1270,8 @@ impl App {
             let mut chips = Row::new().spacing(6).align_y(Alignment::Center);
             chips = chips.push(Space::new().width(21));
             for target in note_links {
-                let label_text = target.rsplit('/').next().unwrap_or(&target).to_string();
-                chips = chips.push(
-                    button(
-                        row![
-                            icon(Icon::FileText, 11).color(k.accent),
-                            text(label_text).size(11).color(k.accent),
-                        ]
-                        .spacing(4)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([2, 7])
-                    .on_press(f(FocusMsg::OpenLink(target)))
-                    .style(move |_: &Theme, st| button::Style {
-                        background: Some(
-                            alpha(
-                                k.accent,
-                                if matches!(st, button::Status::Hovered | button::Status::Pressed) {
-                                    0.18
-                                } else {
-                                    0.10
-                                },
-                            )
-                            .into(),
-                        ),
-                        border: iced::Border {
-                            radius: 8.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    }),
-                );
+                let name = target.rsplit('/').next().unwrap_or(&target).to_string();
+                chips = chips.push(note_chip(k, &name, f(FocusMsg::OpenLink(target))));
             }
             c = c.push(chips);
         }
@@ -1304,7 +1291,7 @@ impl App {
                 c = c.push(
                     row![
                         Space::new().width(18),
-                        check(k, false, f(FocusMsg::StepDone(t.id))),
+                        check(k, false, Some(f(FocusMsg::StepDone(t.id)))),
                         label(format!("Next: {}", t.steps[i].0), 11, k.secondary),
                     ]
                     .spacing(10)
@@ -1489,16 +1476,14 @@ impl App {
         row![
             dot(alpha(mc, pulse), 7.),
             serif(clock_text(t.shown()), 22., k.text),
-            label(state, 11, if locked { k.warning } else { k.tertiary }),
-            fill_w(),
-            btn(
-                k,
-                Btn::Push,
-                Some(if t.running { Icon::Pause } else { Icon::Play }),
-                if t.running { "Pause" } else { "Start" },
-                Some(f(FocusMsg::Toggle)),
-            )
-            .padding([4, 10]),
+            // It gives way first, so the button after it always has its room.
+            one_line(
+                state,
+                11.,
+                if locked { k.warning } else { k.tertiary },
+                None
+            ),
+            play_btn(k, t.running),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -1522,10 +1507,7 @@ impl App {
             mono(top, k.text).size(13),
             mono(bottom, k.secondary).size(13),
             Space::new().height(4),
-            button(icon(if t.running { Icon::Pause } else { Icon::Play }, 12).color(k.text))
-                .padding(7)
-                .on_press(f(FocusMsg::Toggle))
-                .style(button_paint(k, Btn::Push)),
+            play_btn(k, t.running),
         ]
         .spacing(4)
         .align_x(Alignment::Center);
@@ -1590,15 +1572,15 @@ impl App {
 
         let controls = container(
             row![
-                btn(
+                btn_steady(
                     k,
                     Btn::Push,
                     Some(if t.running { Icon::Pause } else { Icon::Play }),
                     if t.running { "Pause" } else { "Start" },
+                    &["Start", "Pause"],
                     Some(f(FocusMsg::Toggle)),
-                )
-                .padding([8, 22]),
-                btn(k, Btn::Push, None, "Reset", Some(f(FocusMsg::Reset))).padding([8, 14]),
+                ),
+                btn(k, Btn::Push, None, "Reset", Some(f(FocusMsg::Reset))),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -1623,48 +1605,35 @@ impl App {
         let lengths: El<'_> = match t.mode {
             Mode::Sprint => {
                 let is_custom = !SPRINT_PRESETS.contains(&t.sprint_min);
-                let mut presets = Row::new().spacing(6).align_y(Alignment::Center);
-                for m in SPRINT_PRESETS {
-                    let on = !fo.sprint_custom && t.sprint_min == m;
-                    presets = presets.push(
-                        button(
-                            container(text(format!("{m}m")).size(12).color(if on {
-                                k.accent
-                            } else {
-                                k.text
-                            }))
-                            .width(Length::Fill)
-                            .align_x(alignment::Horizontal::Center),
-                        )
-                        .width(Length::Fill)
-                        .padding([5, 0])
-                        .on_press(f(FocusMsg::Sprint(m)))
-                        .style(button_paint(k, Btn::Push)),
-                    );
-                }
-                let custom_on = fo.sprint_custom || is_custom;
-                let mut custom = Row::new().spacing(8).align_y(Alignment::Center);
-                custom = custom.push(
-                    button(
-                        text(if is_custom && !fo.sprint_custom {
-                            format!("Custom ({}m)", t.sprint_min)
+                let presets = SPRINT_NAMES
+                    .into_iter()
+                    .zip(SPRINT_PRESETS)
+                    .map(|(name, min)| {
+                        let on = !fo.sprint_custom && t.sprint_min == min;
+                        (name, f(FocusMsg::Sprint(min)), on)
+                    })
+                    .collect();
+                let custom = format!("Custom ({}m)", t.sprint_min);
+                let mut c = column![
+                    segmented(k, presets, None, Some(w)),
+                    btn_steady(
+                        k,
+                        Btn::Push,
+                        None,
+                        if is_custom && !fo.sprint_custom {
+                            &custom
                         } else {
-                            "Custom…".into()
-                        })
-                        .size(12)
-                        .color(if custom_on {
-                            k.accent
-                        } else {
-                            k.secondary
-                        }),
-                    )
-                    .padding([4, 10])
-                    .on_press(f(FocusMsg::SprintCustomToggle))
-                    .style(button_paint(k, Btn::Push)),
-                );
+                            "Custom…"
+                        },
+                        &["Custom…", &custom],
+                        Some(f(FocusMsg::SprintCustomToggle)),
+                    ),
+                ]
+                .spacing(8);
                 if fo.sprint_custom {
-                    custom = custom
-                        .push(
+                    // Under the button: beside it there's no room for all this.
+                    c = c.push(
+                        row![
                             text_input("min", &fo.sprint_draft)
                                 .id(SPRINT_FIELD)
                                 .on_input(|s| f(FocusMsg::SprintDraft(s)))
@@ -1673,11 +1642,14 @@ impl App {
                                 .padding([4, 8])
                                 .width(56)
                                 .style(crate::theme::entry_paint(k)),
-                        )
-                        .push(label("min", 11, k.tertiary))
-                        .push(small(k, "Set", Some(f(FocusMsg::SprintApply))));
+                            label("min", 11, k.tertiary),
+                            small(k, "Set", Some(f(FocusMsg::SprintApply))),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    );
                 }
-                column![presets, custom].spacing(8).into()
+                c.into()
             }
             Mode::Pomodoro => {
                 let mut dots = Row::new().spacing(6).align_y(Alignment::Center);
@@ -1703,7 +1675,12 @@ impl App {
                 let stepper = |name: &'static str, work: bool, draft: &str, by: i32| -> El<'_> {
                     row![
                         label(name, 12, k.secondary).width(Length::Fill),
-                        small(k, "−", Some(f(FocusMsg::PomoStep { work, delta: -by }))),
+                        icon_btn(
+                            k,
+                            Icon::Minus,
+                            12,
+                            Some(f(FocusMsg::PomoStep { work, delta: -by }))
+                        ),
                         text_input("", draft)
                             .on_input(move |s| {
                                 f(if work {
@@ -1717,7 +1694,12 @@ impl App {
                             .padding([3, 6])
                             .width(44)
                             .style(crate::theme::entry_paint(k)),
-                        small(k, "+", Some(f(FocusMsg::PomoStep { work, delta: by }))),
+                        icon_btn(
+                            k,
+                            Icon::Plus,
+                            12,
+                            Some(f(FocusMsg::PomoStep { work, delta: by }))
+                        ),
                         label("min", 11, k.tertiary),
                     ]
                     .spacing(6)
@@ -1753,12 +1735,16 @@ impl App {
                         11,
                         k.tertiary
                     ),
-                    small(
+                    btn_steady(
                         k,
+                        Btn::Push,
+                        None,
                         if fo.task_picker { "Close" } else { "Swap" },
+                        &["Close", "Swap"],
                         Some(f(FocusMsg::TaskPicker(!fo.task_picker)))
-                    ),
-                    small(k, "×", Some(f(FocusMsg::Detach))),
+                    )
+                    .padding(SMALL),
+                    icon_btn(k, Icon::X, 11, Some(f(FocusMsg::Detach))),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -1778,7 +1764,6 @@ impl App {
                 },
                 Some(f(FocusMsg::TaskPicker(!fo.task_picker))),
             )
-            .padding([6, 12])
             .into(),
         };
         let mut c = column![hero_clock, controls, rule(k), attached,].spacing(12);
@@ -1818,15 +1803,7 @@ impl App {
                         .width(Length::Fill)
                         .padding([6, 8])
                         .on_press(f(FocusMsg::Attach(task.id)))
-                        .style(move |_: &Theme, st| button::Style {
-                            background: (selected || matches!(st, button::Status::Hovered))
-                                .then(|| alpha(k.track, 0.8).into()),
-                            border: iced::Border {
-                                radius: 8.into(),
-                                ..Default::default()
-                            },
-                            ..Default::default()
-                        }),
+                        .style(row_paint(k, selected)),
                 );
             }
             c = c.push(
@@ -1870,7 +1847,7 @@ impl App {
             .spacing(5)
             .align_y(Alignment::Center),
         )
-        .padding([5, 10])
+        .padding([7, 16])
         .on_press(f(FocusMsg::NewMenu(!fo.new_menu)))
         .style(button_paint(k, Btn::Primary));
         // The page heading, as on every page; New is its one primary button.
@@ -1995,24 +1972,11 @@ impl App {
                 .spacing(2),
             )
             .width(Length::Fill)
-            .padding([7, 10])
-            .style(move |_: &Theme| container::Style {
-                background: on.then(|| alpha(k.track, 0.8).into()),
-                border: iced::Border {
-                    radius: 8.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
+            .padding([7, 10]);
             // Press: a click opens it, moving carries it to a folder.
             let mut area = mouse_area(card)
                 .on_press(f(FocusMsg::NotePress(i)))
-                .on_right_press(f(FocusMsg::Context(Some(NoteTarget::Note(n.path())))))
-                .interaction(if carrying.is_some() {
-                    mouse::Interaction::Grabbing
-                } else {
-                    mouse::Interaction::Pointer
-                });
+                .on_right_press(f(FocusMsg::Context(Some(NoteTarget::Note(n.path())))));
             if carrying.is_some() {
                 // Over a note: its folder is where it would land.
                 let folder = n.folder.clone();
@@ -2021,7 +1985,24 @@ impl App {
                     .on_move(move |_| f(FocusMsg::NoteOver(Some(folder.clone()))))
                     .on_exit(f(FocusMsg::NoteLeave(n.folder.clone())));
             }
-            let mut col = Column::new().push(container(area).padding(pad(0., 0., 0., indent)));
+            // The button is only there to light up under the pointer: the
+            // area in it hears every press first, as a carry starts with one.
+            let row = button(area)
+                .padding(0)
+                .on_press_maybe(carrying.is_none().then(|| f(FocusMsg::NotePress(i))))
+                .style(move |_: &Theme, st| button::Style {
+                    background: if on {
+                        Some(alpha(k.track, 0.8).into())
+                    } else {
+                        lit(st).then(|| alpha(k.track, 0.5).into())
+                    },
+                    border: iced::Border {
+                        radius: 8.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            let mut col = Column::new().push(container(row).padding(pad(0., 0., 0., indent)));
             if let Some((NoteTarget::Note(p), moving)) = &fo.context {
                 if *p == n.path() {
                     col = col.push(container(self.note_menu(k, n, *moving)).padding(pad(
@@ -2057,10 +2038,7 @@ impl App {
                         .size(12)
                         .padding([5, 8])
                         .style(crate::theme::entry_paint(k)),
-                    button(icon(Icon::X, 11).color(k.tertiary))
-                        .padding([4, 5])
-                        .on_press(f(FocusMsg::StartAddFolder(false)))
-                        .style(button_paint(k, Btn::Plain)),
+                    icon_btn(k, Icon::X, 11, Some(f(FocusMsg::StartAddFolder(false)))),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -2194,10 +2172,7 @@ impl App {
                                 .size(12)
                                 .padding([5, 8])
                                 .style(crate::theme::entry_paint(k)),
-                            button(icon(Icon::X, 11).color(k.tertiary))
-                                .padding([4, 5])
-                                .on_press(f(FocusMsg::FolderRenameCancel))
-                                .style(button_paint(k, Btn::Plain)),
+                            icon_btn(k, Icon::X, 11, Some(f(FocusMsg::FolderRenameCancel))),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center),
@@ -2220,19 +2195,17 @@ impl App {
                     .clip(true),
                 ]
                 .spacing(6)
-                .align_y(Alignment::Center);
+                .align_y(Alignment::Center)
+                // The +'s height, so the row doesn't grow when it shows.
+                .height(24);
                 if hovered {
-                    folder_line = folder_line.push(
-                        button(icon(Icon::Plus, 11).color(kf.tertiary))
-                            .padding([1, 4])
-                            .on_press(f(FocusMsg::NewNoteIn(folder.clone())))
-                            .style(button_paint(kf, Btn::Plain)),
-                    );
+                    let add = f(FocusMsg::NewNoteIn(folder.clone()));
+                    folder_line = folder_line.push(icon_btn(kf, Icon::Plus, 11, Some(add)));
                 }
                 folder_line = folder_line.push(label(total_in_tree.to_string(), 11, kf.tertiary));
                 let folder_row = container(folder_line)
                     .width(Length::Fill)
-                    .padding(pad(8., 10., 4., 10. + 12. * depth + shake.max(-10.)))
+                    .padding(pad(4., 10., 0., 10. + 12. * depth + shake.max(-10.)))
                     .style(move |_: &Theme| container::Style {
                         background: if hot {
                             Some(alpha(kf.accent, 0.12).into())
@@ -2273,8 +2246,8 @@ impl App {
                         .on_exit(f(FocusMsg::NoteLeave(folder.clone())));
                 } else {
                     area = area
-                        .on_enter(f(FocusMsg::HoverFolder(Some(folder.clone()))))
-                        .on_exit(f(FocusMsg::HoverFolder(None)));
+                        .on_enter(f(FocusMsg::HoverFolder(folder.clone())))
+                        .on_exit(f(FocusMsg::LeaveFolder(folder.clone())));
                 }
                 list = list.push(area);
             }
@@ -2381,22 +2354,15 @@ impl App {
                 } else {
                     Element::from(label(".md", 12, k.tertiary))
                 },
-                button(
-                    row![
-                        icon(Icon::Trash, 12).color(if armed { Color::WHITE } else { k.danger }),
-                        text(if armed { "Delete it" } else { "Delete" })
-                            .size(12)
-                            .color(if armed { Color::WHITE } else { k.danger }),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
-                )
-                .padding([5, 10])
-                .on_press(f(FocusMsg::Delete))
-                .style(button_paint(
+                // Not red: a note in the trash can be brought back.
+                btn_steady(
                     k,
-                    if armed { Btn::Destructive } else { Btn::Push }
-                )),
+                    Btn::Push,
+                    Some(Icon::Trash),
+                    if armed { "Delete it" } else { "Delete" },
+                    &["Delete", "Delete it"],
+                    Some(f(FocusMsg::Delete)),
+                ),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
@@ -2412,7 +2378,7 @@ impl App {
                         container(label(
                             "Press again to delete. It goes to the .trash folder, so you can still get it back.",
                             11,
-                            k.danger,
+                            k.secondary,
                         ))
                         .padding(pad(4., 16., 0., 18.)),
                     )
@@ -2449,19 +2415,7 @@ impl App {
                 } else {
                     format!("{}/{}", bn.folder, bn.name)
                 };
-                chips = chips.push(
-                    button(
-                        row![
-                            icon(Icon::FileText, 11).color(k.accent),
-                            text(caption).size(11).color(k.text),
-                        ]
-                        .spacing(5)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([4, 8])
-                    .on_press(f(FocusMsg::Note(bi)))
-                    .style(button_paint(k, Btn::Push)),
-                );
+                chips = chips.push(note_chip(k, &caption, f(FocusMsg::Note(bi))));
             }
             container(
                 column![
@@ -2492,33 +2446,24 @@ impl App {
                 } else {
                     format!("{n} backlinks")
                 };
+                let open = fo.backlinks_open;
                 button(
                     row![
-                        label(
-                            word,
-                            11,
-                            if fo.backlinks_open {
-                                k.accent
-                            } else {
-                                k.tertiary
-                            }
-                        ),
+                        text(word)
+                            .size(13)
+                            .font(crate::theme::ui_font(iced::font::Weight::Semibold)),
                         super::widgets::mini_glyph(
                             super::widgets::MiniKind::Chevron(bl_open),
                             9.,
-                            if fo.backlinks_open {
-                                k.accent
-                            } else {
-                                k.tertiary
-                            },
+                            if open { link_ink(k) } else { k.secondary },
                         ),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),
                 )
-                .padding([2, 6])
+                .padding([4, 6])
                 .on_press(f(FocusMsg::ToggleBacklinks))
-                .style(button_paint(k, Btn::Plain))
+                .style(link_paint(k, !open))
                 .into()
             }
         };
@@ -2610,6 +2555,11 @@ impl App {
                 mouse_area(layers)
                     .on_move(|p| f(FocusMsg::NoteMove(p)))
                     .on_exit(f(FocusMsg::NoteOver(None)))
+                    .interaction(if carrying.is_some() {
+                        mouse::Interaction::Grabbing
+                    } else {
+                        mouse::Interaction::None
+                    })
                     .into()
             } else {
                 layers
@@ -2722,11 +2672,12 @@ impl App {
             ));
         }
         layers = layers.push(
-            // Under the New button, at the heading's right end.
+            // Under the New button, at the heading's right end, with a little
+            // room between them: the heading is 72 high.
             container(iced::widget::opaque(menu_card(km, items, 210.)))
                 .width(Length::Fill)
                 .align_x(alignment::Horizontal::Right)
-                .padding(pad(70. - 4. * (1. - shown_menu), 0., 0., 0.)),
+                .padding(pad(78. - 4. * (1. - shown_menu), 0., 0., 0.)),
         );
         layers.into()
     }
@@ -2753,8 +2704,7 @@ impl App {
                 .padding([7, 10])
                 .on_press(f(FocusMsg::ShowTrash(!on)))
                 .style(move |_: &Theme, st| button::Style {
-                    background: (on || matches!(st, button::Status::Hovered))
-                        .then(|| k.nav_selected.into()),
+                    background: (on || lit(st)).then(|| k.nav_selected.into()),
                     border: iced::Border {
                         radius: 8.into(),
                         ..Default::default()
@@ -2775,34 +2725,36 @@ impl App {
                 .as_ref()
                 .is_some_and(|(a, at)| a == what && at.elapsed().as_secs_f32() < 4.)
         };
+        let empty_sure = armed("") && !fo.trash.is_empty();
         let mut head = row![column![
             section_title(k, "Trash"),
-            label(
-                "Kept in the focus/.trash folder, where Obsidian keeps its own.",
-                11,
-                k.tertiary
-            ),
+            if empty_sure {
+                label(
+                    "Press again to empty it. The notes are gone for good.",
+                    11,
+                    k.danger,
+                )
+            } else {
+                label(
+                    "Kept in the focus/.trash folder, where Obsidian keeps its own.",
+                    11,
+                    k.tertiary,
+                )
+            },
         ]
         .spacing(2)
         .width(Length::Fill),]
         .spacing(10)
         .align_y(Alignment::Center);
         if !fo.trash.is_empty() {
-            let sure = armed("");
-            head = head.push(
-                button(
-                    text(if sure {
-                        "Press again to empty"
-                    } else {
-                        "Empty"
-                    })
-                    .size(13)
-                    .color(k.danger),
-                )
-                .padding([6, 12])
-                .on_press(f(FocusMsg::EmptyTrash))
-                .style(button_paint(k, Btn::Push)),
-            );
+            head = head.push(btn_steady(
+                k,
+                for_good(empty_sure),
+                None,
+                if empty_sure { "Empty it" } else { "Empty" },
+                &["Empty", "Empty it"],
+                Some(f(FocusMsg::EmptyTrash)),
+            ));
         }
         let mut rows = Column::new().spacing(0);
         if fo.trash.is_empty() {
@@ -2810,14 +2762,19 @@ impl App {
                 .push(container(label("Nothing in the trash.", 12, k.tertiary)).padding([14, 4]));
         }
         for t in &fo.trash {
-            let subtitle = trash_subtitle(&t.folder, t.when);
+            let semibold = crate::theme::ui_font(iced::font::Weight::Semibold);
             let sure = armed(&t.file);
+            let (subtitle, ink) = if sure {
+                ("Press again: it's gone for good.".into(), k.danger)
+            } else {
+                (trash_subtitle(&t.folder, t.when), k.tertiary)
+            };
             rows = rows.push(
                 container(
                     row![
                         column![
-                            strong(&t.name, 13, k.text).wrapping(text::Wrapping::None),
-                            label(subtitle, 11, k.tertiary),
+                            one_line(&t.name, 13., k.text, Some(semibold)),
+                            one_line(subtitle, 11., ink, None),
                         ]
                         .spacing(2)
                         .width(Length::Fill),
@@ -2828,15 +2785,16 @@ impl App {
                             "Restore",
                             Some(f(FocusMsg::RestoreNote(t.file.clone()))),
                         )
-                        .padding([5, 10]),
-                        button(
-                            text(if sure { "Delete for good?" } else { "Delete" })
-                                .size(12)
-                                .color(if sure { k.danger } else { k.tertiary }),
+                        .padding(SMALL),
+                        btn_steady(
+                            k,
+                            for_good(sure),
+                            None,
+                            if sure { "Delete it" } else { "Delete" },
+                            &["Delete", "Delete it"],
+                            Some(f(FocusMsg::DeleteTrashed(t.file.clone()))),
                         )
-                        .padding([5, 8])
-                        .on_press(f(FocusMsg::DeleteTrashed(t.file.clone())))
-                        .style(button_paint(k, Btn::Plain)),
+                        .padding(SMALL),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -2932,7 +2890,7 @@ impl App {
                 "Move to trash",
                 None,
                 f(FocusMsg::TrashNote(path)),
-                true,
+                false,
             ));
         iced::widget::opaque(menu_card(k, items, 200.))
     }
@@ -3051,8 +3009,8 @@ impl App {
                 None,
                 Some(160.),
             ),
-            fill_w(),
-            label(
+            // It gives way first, so the button after it always has its room.
+            one_line(
                 if let Some(hi) = fo.graph_hover.and_then(|i| notes.get(i)) {
                     let count = files::links(&hi.text).len() + files::backlinks(notes, &hi.path());
                     format!("{} · {count} connections (click to open)", hi.path())
@@ -3064,8 +3022,9 @@ impl App {
                         folders
                     )
                 },
-                11,
+                11.,
                 k.tertiary,
+                None,
             ),
             btn(
                 k,
@@ -3077,8 +3036,7 @@ impl App {
                     "Back to note"
                 },
                 Some(f(FocusMsg::Graph(false))),
-            )
-            .padding([5, 10]),
+            ),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
@@ -3247,7 +3205,8 @@ impl App {
             if let Some((checked, _)) = checkbox {
                 let box_btn = button(
                     container(if checked {
-                        Element::from(icon(Icon::Check, 10).color(Color::WHITE))
+                        let white = alpha(Color::WHITE, k.window.a);
+                        Element::from(icon(Icon::Check, 10).color(white))
                     } else {
                         Element::from(Space::new())
                     })
@@ -3367,91 +3326,50 @@ impl App {
         let armed = draft
             .delete_armed
             .is_some_and(|at| at.elapsed().as_secs_f32() < 4.);
+        // Paused, whatever would change the task can't be pressed.
+        let paused = self.tasks_paused();
+        let change = |msg: FocusMsg| (!paused).then_some(f(msg));
         let field = |name: &str| label(name.to_string(), 11, k.tertiary);
 
         // Lists: "No list", every known list, and a "+ New" badge.
-        enum ListChip {
-            None,
-            Tag(String),
-            New,
+        let mut lists = Row::new().spacing(6).push(chip(
+            k,
+            draft.list.is_none() && !draft.adding_list,
+            text("No list").size(12),
+            change(FocusMsg::TaskList(None)),
+        ));
+        for tag in fo.lists() {
+            lists = lists.push(chip(
+                k,
+                draft.list.as_deref() == Some(tag.as_str()),
+                row![
+                    dot(alpha(list_color(&tag), if paused { 0.5 } else { 1. }), 7.),
+                    text(list_name(&tag))
+                        .size(12)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+                change(FocusMsg::TaskList(Some(tag))),
+            ));
         }
-        let mut opts: Vec<ListChip> = vec![ListChip::None];
-        opts.extend(fo.lists().into_iter().map(ListChip::Tag));
-        opts.push(ListChip::New);
-        let mut lists = Column::new().spacing(6);
-        for chunk in opts.chunks(3) {
-            let mut r = Row::new().spacing(6).align_y(Alignment::Center);
-            for opt in chunk {
-                match opt {
-                    ListChip::None => {
-                        let on = draft.list.is_none() && !draft.adding_list;
-                        r = r.push(
-                            button(text("No list").size(11).color(if on {
-                                k.accent
-                            } else {
-                                k.secondary
-                            }))
-                            .padding([4, 9])
-                            .on_press(f(FocusMsg::TaskList(None)))
-                            .style(chip_style(k, on)),
-                        );
-                    }
-                    ListChip::Tag(tag) => {
-                        let on = draft.list.as_deref() == Some(tag.as_str());
-                        r = r.push(
-                            button(
-                                row![
-                                    dot(list_color(tag), 7.),
-                                    text(list_name(tag))
-                                        .size(11)
-                                        .color(if on { k.accent } else { k.text })
-                                        .wrapping(text::Wrapping::None),
-                                ]
-                                .spacing(5)
-                                .align_y(Alignment::Center),
-                            )
-                            .padding([4, 9])
-                            .on_press(f(FocusMsg::TaskList(Some(tag.clone()))))
-                            .style(chip_style(k, on)),
-                        );
-                    }
-                    ListChip::New => {
-                        let on = draft.adding_list;
-                        r = r.push(
-                            button(
-                                row![
-                                    icon(Icon::Plus, 10).color(if on {
-                                        k.accent
-                                    } else {
-                                        k.secondary
-                                    }),
-                                    text("New").size(11).color(if on {
-                                        k.accent
-                                    } else {
-                                        k.secondary
-                                    }),
-                                ]
-                                .spacing(4)
-                                .align_y(Alignment::Center),
-                            )
-                            .padding([4, 9])
-                            .on_press(f(FocusMsg::TaskNewListToggle(!draft.adding_list)))
-                            .style(chip_style(k, on)),
-                        );
-                    }
-                }
-            }
-            lists = lists.push(r);
-        }
+        lists = lists.push(chip(
+            k,
+            draft.adding_list,
+            row![icon(Icon::Plus, 11), text("New").size(12)]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            change(FocusMsg::TaskNewListToggle(!draft.adding_list)),
+        ));
 
         let sections = segmented(
-            k,
+            if paused { k.faded(0.5) } else { k },
             Section::ALL
                 .iter()
                 .map(|s| {
                     (
                         s.name(),
-                        if *s == section {
+                        if *s == section || paused {
                             f(FocusMsg::EditTask(draft.id))
                         } else {
                             f(FocusMsg::Move(draft.id, *s))
@@ -3503,46 +3421,27 @@ impl App {
             } else {
                 relative_due(&draft.date)
             };
-            let mut quick = row![
-                button(
-                    text("Today")
-                        .size(11)
-                        .color(if selected_date == Some(today) {
-                            k.accent
-                        } else {
-                            k.secondary
-                        })
+            let day_chip = |name: &'static str, day: NaiveDate| {
+                chip(
+                    k,
+                    selected_date == Some(day),
+                    text(name).size(12),
+                    change(FocusMsg::TaskDate(day.format("%Y-%m-%d").to_string())),
                 )
-                .padding([3, 8])
-                .on_press(f(FocusMsg::TaskDate(today.format("%Y-%m-%d").to_string())))
-                .style(chip_style(k, selected_date == Some(today))),
-                button(
-                    text("Tomorrow")
-                        .size(11)
-                        .color(if selected_date == Some(tomorrow) {
-                            k.accent
-                        } else {
-                            k.secondary
-                        })
-                )
-                .padding([3, 8])
-                .on_press(f(FocusMsg::TaskDate(
-                    tomorrow.format("%Y-%m-%d").to_string()
-                )))
-                .style(chip_style(k, selected_date == Some(tomorrow))),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center);
+            };
+            let mut quick = row![day_chip("Today", today), day_chip("Tomorrow", tomorrow)]
+                .spacing(6)
+                .align_y(Alignment::Center);
             if !draft.date.trim().is_empty() {
                 quick = quick.push(fill_w()).push(small(
                     k,
                     "Clear",
-                    Some(f(FocusMsg::TaskDate(String::new()))),
+                    change(FocusMsg::TaskDate(String::new())),
                 ));
             }
 
             let nav = row![
-                small(k, "‹", Some(f(FocusMsg::TaskCalendarNav(-1)))),
+                arrow(k, "‹", f(FocusMsg::TaskCalendarNav(-1))),
                 container(strong(
                     format!("{month_name} {}", draft.cal_year),
                     12,
@@ -3550,7 +3449,7 @@ impl App {
                 ))
                 .width(Length::Fill)
                 .align_x(alignment::Horizontal::Center),
-                small(k, "›", Some(f(FocusMsg::TaskCalendarNav(1)))),
+                arrow(k, "›", f(FocusMsg::TaskCalendarNav(1))),
             ]
             .spacing(4)
             .align_y(Alignment::Center);
@@ -3585,35 +3484,33 @@ impl App {
                         let iso = d.format("%Y-%m-%d").to_string();
                         r = r.push(
                             button(
-                                container(text(d.day().to_string()).size(11).color(if is_sel {
+                                container(text(d.day().to_string()).size(11))
+                                    .width(Length::Fill)
+                                    .align_x(alignment::Horizontal::Center),
+                            )
+                            .width(Length::Fill)
+                            .padding([4, 0])
+                            .on_press_maybe(change(FocusMsg::TaskDate(iso)))
+                            .style(move |_: &Theme, st| {
+                                let left = match st {
+                                    button::Status::Disabled => 0.4,
+                                    _ if is_sel && lit(st) => 0.88,
+                                    _ => 1.,
+                                };
+                                let ink = if is_sel {
                                     Color::WHITE
                                 } else if is_today {
                                     k.accent
                                 } else {
                                     k.text
-                                }))
-                                .width(Length::Fill)
-                                .align_x(alignment::Horizontal::Center),
-                            )
-                            .width(Length::Fill)
-                            .padding([4, 0])
-                            .on_press(f(FocusMsg::TaskDate(iso)))
-                            .style(move |_: &Theme, st| {
+                                };
                                 button::Style {
                                     background: if is_sel {
-                                        Some(
-                                            if matches!(st, button::Status::Hovered) {
-                                                alpha(k.accent, 0.88)
-                                            } else {
-                                                k.accent
-                                            }
-                                            .into(),
-                                        )
-                                    } else if matches!(st, button::Status::Hovered) {
-                                        Some(alpha(k.track, 0.65).into())
+                                        Some(alpha(k.accent, left).into())
                                     } else {
-                                        None
+                                        lit(st).then(|| alpha(k.track, 0.65).into())
                                     },
+                                    text_color: if paused { alpha(ink, 0.4) } else { ink },
                                     border: iced::Border {
                                         color: if is_today && !is_sel {
                                             alpha(k.accent, 0.55)
@@ -3665,16 +3562,13 @@ impl App {
         for (i, (step, done)) in draft.steps.iter().enumerate() {
             subtasks = subtasks.push(
                 row![
-                    check(k, *done, f(FocusMsg::TaskStepToggle(i))),
+                    check(k, *done, change(FocusMsg::TaskStepToggle(i))),
                     text_input("Subtask", step)
                         .on_input(move |s| f(FocusMsg::TaskStepText(i, s)))
                         .size(12)
                         .padding([4, 7])
                         .style(crate::theme::entry_paint(k)),
-                    button(icon(Icon::X, 10).color(k.tertiary))
-                        .padding([4, 4])
-                        .on_press(f(FocusMsg::TaskStepRemove(i)))
-                        .style(button_paint(k, Btn::Plain)),
+                    icon_btn(k, Icon::X, 10, change(FocusMsg::TaskStepRemove(i))),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -3693,28 +3587,20 @@ impl App {
         if has_new_subtask {
             subtasks = subtasks.push(
                 button(
-                    row![
-                        icon(Icon::Plus, 10).color(k.tertiary),
-                        label("Next subtask…", 11, k.tertiary),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
+                    row![icon(Icon::Plus, 10), text("Next subtask…").size(11)]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
                 .padding([5, 8])
-                .on_press(f(FocusMsg::TaskAddStep))
+                .on_press_maybe(change(FocusMsg::TaskAddStep))
                 .style(move |_: &Theme, st| button::Style {
-                    background: Some(
-                        alpha(
-                            k.track,
-                            if matches!(st, button::Status::Hovered) {
-                                0.55
-                            } else {
-                                0.25
-                            },
-                        )
-                        .into(),
-                    ),
+                    background: Some(alpha(k.track, if lit(st) { 0.55 } else { 0.25 }).into()),
+                    text_color: match st {
+                        button::Status::Disabled => alpha(k.tertiary, 0.4),
+                        _ if lit(st) => k.secondary,
+                        _ => k.tertiary,
+                    },
                     border: iced::Border {
                         color: alpha(k.separator, 0.7),
                         width: 1.,
@@ -3732,7 +3618,7 @@ impl App {
             format!("Subtasks · {subtasks_done}/{}", draft.steps.len())
         };
 
-        let mut list_col = column![field("List"), lists].spacing(6);
+        let mut list_col = column![field("List"), lists.wrap()].spacing(6);
         if draft.adding_list {
             list_col = list_col.push(
                 row![
@@ -3743,8 +3629,8 @@ impl App {
                         .size(12)
                         .padding([4, 7])
                         .style(crate::theme::entry_paint(k)),
-                    small(k, "Add", Some(f(FocusMsg::TaskApplyNewList))),
-                    small(k, "×", Some(f(FocusMsg::TaskNewListToggle(false)))),
+                    small(k, "Add", change(FocusMsg::TaskApplyNewList)),
+                    icon_btn(k, Icon::X, 11, Some(f(FocusMsg::TaskNewListToggle(false)))),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -3761,10 +3647,7 @@ impl App {
                 } else {
                     Space::new().width(0).into()
                 },
-                button(icon(Icon::X, 11).color(k.tertiary))
-                    .padding(3)
-                    .on_press(f(FocusMsg::CloseTaskEditor))
-                    .style(button_paint(k, Btn::Plain)),
+                icon_btn(k, Icon::X, 11, Some(f(FocusMsg::CloseTaskEditor))),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -3794,10 +3677,11 @@ impl App {
         if !draft.error.is_empty() {
             c = c.push(label(&draft.error, 12, k.warning));
         }
-        let mut foot = Row::new().spacing(8).align_y(Alignment::Center);
+        // Small ones: both names only just fit side by side.
+        let mut foot = Row::new().spacing(4).align_y(Alignment::Center);
         if section != Section::Done {
             foot = foot.push(if timing {
-                btn(k, Btn::Push, None, "Timing this", None).padding([5, 11])
+                small(k, "Timing this", None)
             } else {
                 btn(
                     k,
@@ -3806,21 +3690,19 @@ impl App {
                     "Attach timer",
                     Some(f(FocusMsg::Attach(draft.id))),
                 )
-                .padding([5, 11])
+                .padding(SMALL)
             });
         }
         foot = foot.push(fill_w()).push(
-            button(
-                text(if armed { "Delete it" } else { "Delete" })
-                    .size(12)
-                    .color(if armed { Color::WHITE } else { k.danger }),
-            )
-            .padding([5, 11])
-            .on_press(f(FocusMsg::TaskDelete))
-            .style(button_paint(
+            btn_steady(
                 k,
-                if armed { Btn::Destructive } else { Btn::Plain },
-            )),
+                for_good(armed),
+                None,
+                if armed { "Delete it" } else { "Delete" },
+                &["Delete", "Delete it"],
+                change(FocusMsg::TaskDelete),
+            )
+            .padding(SMALL),
         );
         c = c.push(foot);
         if armed {
@@ -3882,7 +3764,7 @@ fn menu_row<'a>(
         .width(Length::Fill)
         .padding([6, 8])
         .on_press(msg)
-        .style(button_paint(k, Btn::Plain))
+        .style(row_paint(k, false))
         .into()
 }
 
@@ -3892,6 +3774,15 @@ fn menu_rule<'a>(k: Colors) -> El<'a> {
         .padding([3, 6])
         .style(fill(k.separator, 0.))
         .into()
+}
+
+/// The button that deletes for good: red once the next press does it.
+fn for_good(armed: bool) -> Btn {
+    if armed {
+        Btn::Destructive
+    } else {
+        Btn::Push
+    }
 }
 
 fn trash_subtitle(folder: &str, when: Option<std::time::SystemTime>) -> String {
@@ -4106,6 +3997,37 @@ mod tests {
             .map(|s| s.text.as_ref())
             .collect();
         assert_eq!(italics, vec!["hello", "my_var"]);
+    }
+
+    #[test]
+    fn a_sprints_lengths_are_called_what_they_are() {
+        for (name, min) in SPRINT_NAMES.into_iter().zip(SPRINT_PRESETS) {
+            assert_eq!(name, format!("{min}m"));
+        }
+    }
+
+    #[test]
+    fn chips_and_rows_stay_lit_while_held_and_fade_when_paused() {
+        use button::Status::{Active, Disabled, Hovered, Pressed};
+        let (k, theme) = (test_colors(), Theme::Dark);
+        for on in [false, true] {
+            let chip = |status| chip_style(k, on)(&theme, status);
+            assert_ne!(chip(Active).background, chip(Hovered).background);
+            assert_eq!(chip(Hovered), chip(Pressed));
+            assert!(chip(Disabled).text_color.a < chip(Active).text_color.a);
+            assert!(chip(Disabled).border.color.a < chip(Active).border.color.a);
+        }
+        let row = |status| row_paint(k, false)(&theme, status);
+        assert!(row(Active).background.is_none());
+        assert!(row(Hovered).background.is_some());
+        assert_eq!(row(Hovered), row(Pressed));
+        // In a menu that has faded away, nothing is left of it.
+        let gone = row_paint(k.faded(0.), false)(&theme, Hovered);
+        assert_eq!(
+            gone.background,
+            Some(Color { a: 0., ..k.track }.into()),
+            "{gone:?}"
+        );
     }
 
     #[test]

@@ -205,16 +205,21 @@ impl App {
         let can_act = w.leaving.is_none();
         let last = w.step >= w.last();
         let skip: El<'_> = if w.news || !last {
-            button(
-                text("Skip")
-                    .size(13)
-                    .font(ui_font(Weight::Medium))
-                    .color(rgba(INTRO_KICK, chrome)),
-            )
-            .padding([6, 8])
-            .on_press_maybe(can_act.then_some(Msg::WelcomeDone))
-            .style(|_: &Theme, _| button::Style::default())
-            .into()
+            button(text("Skip").size(13).font(ui_font(Weight::Semibold)))
+                .padding([6, 8])
+                .on_press_maybe(can_act.then_some(Msg::WelcomeDone))
+                .style(move |_: &Theme, status| {
+                    let ink = if pointed(status) {
+                        INTRO_TEXT
+                    } else {
+                        INTRO_KICK
+                    };
+                    button::Style {
+                        text_color: rgba(ink, chrome),
+                        ..Default::default()
+                    }
+                })
+                .into()
         } else {
             Space::new().width(40).into()
         };
@@ -328,6 +333,11 @@ impl App {
     }
 }
 
+/// Whether a button is under the pointer, held down or not.
+fn pointed(status: button::Status) -> bool {
+    matches!(status, button::Status::Hovered | button::Status::Pressed)
+}
+
 /// The intro's solid warm-white pill button, with an arrow when it moves on.
 fn intro_primary(label: &'static str, arrow: bool, a: f32, msg: Option<Msg>) -> El<'static> {
     let dark = rgba(INTRO_INK, a);
@@ -345,7 +355,7 @@ fn intro_primary(label: &'static str, arrow: bool, a: f32, msg: Option<Msg>) -> 
         .on_press_maybe(msg)
         .style(move |_: &Theme, status| button::Style {
             background: Some(
-                if status == button::Status::Hovered {
+                if pointed(status) {
                     Color::from_rgba(1., 1., 1., a)
                 } else {
                     rgba(INTRO_TEXT, a)
@@ -366,13 +376,13 @@ fn intro_ghost(label: &'static str, a: f32, msg: Option<Msg>) -> El<'static> {
     button(
         text(label)
             .size(14)
-            .font(ui_font(Weight::Medium))
+            .font(ui_font(Weight::Semibold))
             .color(rgba(INTRO_TEXT, a)),
     )
-    .padding([11, 22])
+    .padding([12, 24])
     .on_press_maybe(msg)
     .style(move |_: &Theme, status| {
-        let hover = status == button::Status::Hovered;
+        let hover = pointed(status);
         button::Style {
             background: Some(
                 Color::from_rgba(1., 1., 1., if hover { 0.12 } else { 0.06 } * a).into(),

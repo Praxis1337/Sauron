@@ -8,10 +8,11 @@ use super::{
     ago,
     canvas::{fit, Canvas},
     compose::{lay_slide, layered, put},
-    glyphs::{bell, chevron, crescent, cross, face, sign, sign_tone, tile},
+    glass,
+    glyphs::{bell, chevron, crescent, cross, face, sign, sign_tone},
     list::{
-        below_chip, Laid, LaidGroup, LaidNote, List, NoteHit, BUTTON_H, DND_ROOM, G_HEAD, ICON,
-        LINE_H, MORE_H, N_PAD, PRIV_ROOM, ROW_W, SIDE, TEXT_X, TITLE_H, TOOLS, VIEW_TOP,
+        below_chip, Laid, LaidGroup, LaidNote, List, NoteHit, BUTTON_H, DND_ROOM, ICON, LINE_H,
+        MORE_H, N_PAD, PRIV_ROOM, ROW_W, SIDE, TEXT_X, TITLE_H, TOOLS, VIEW_TOP,
     },
     rgb, veil,
 };
@@ -62,9 +63,9 @@ fn list_mask(
     Some(m)
 }
 
-/// One notification, its top left at `(x, y)`: its icon, title, when, its
-/// lines and buttons; under the pointer its × (in place of when) and, with
-/// more to read, its chevron.
+/// One notification, its top left at `(x, y)`: its icon, title, when and its
+/// lines; under the pointer its × (in place of when) and, with more to read,
+/// its chevron.
 #[allow(clippy::too_many_arguments)]
 fn draw_note(
     c: &mut Canvas,
@@ -106,7 +107,7 @@ fn draw_note(
     face(c, n, x + N_PAD, y + N_PAD, ICON);
     let tx = x + TEXT_X;
     let ty = y + N_PAD + TITLE_H / 2.;
-    // With no app headers on the list, each says its app.
+    // The list is one group, so each says its app.
     let when = fit(c, &format!("{} · {}", n.app, ago(n.at, l.wall)), 12, 130.);
     let ww = c.width(&when, 12);
     if hover {
@@ -136,25 +137,6 @@ fn draw_note(
         }
         c.text(line, tx as i32, (ly + LINE_H / 2.) as i32, 12, ink);
     }
-    if ln.buttons_y + BUTTON_H <= h + 1. {
-        for (b, (label, bx, bw)) in ln.buttons.iter().enumerate() {
-            let lit = l.hover == Some(NoteHit::Button(i, ln.j, b));
-            let fill = match (b, lit) {
-                (0, true) => Color {
-                    a: 0.42,
-                    ..k.accent
-                },
-                (0, false) => Color {
-                    a: 0.28,
-                    ..k.accent
-                },
-                (_, true) => veil(k, 0.2),
-                _ => veil(k, 0.09),
-            };
-            let by = y + ln.buttons_y;
-            c.button(x + bx, by, *bw, BUTTON_H, label, fill, k.text);
-        }
-    }
     if hover && ln.more_text {
         let lit = l.hover == Some(NoteHit::Expand(i, ln.j));
         let (cx, cy) = (x + ROW_W - 19., y + h - 19.);
@@ -164,15 +146,12 @@ fn draw_note(
     }
 }
 
-/// An app's group, its top left at `(x, y)`: its header (the app's tile and
-/// name, how many, and under the pointer its Clear), the notifications
-/// that aren't moving on their own, and its "Show more" line.
-#[allow(clippy::too_many_arguments)]
+/// A group, its top left at `(x, y)`: the notifications that aren't moving
+/// on their own, and its "Show more" line.
 fn draw_group(
     c: &mut Canvas,
     k: &Colors,
     l: &List,
-    laid: &Laid,
     lg: &LaidGroup,
     (x, y): (f32, f32),
     moving: &dyn Fn(&LaidNote) -> bool,
@@ -181,67 +160,12 @@ fn draw_group(
     let Some(first) = grp.items.first().and_then(|&i| l.items.get(i)) else {
         return;
     };
-    let hy = y + G_HEAD / 2.;
-    if lg.head > 0. {
-        group_head(c, k, l, laid, lg, first, (x, hy));
-    }
     for ln in lg.notes.iter().filter(|n| !moving(n)) {
         if let Some(n) = l.items.get(ln.idx) {
             draw_note(c, k, l, n, ln, lg.i, (x, y + ln.y - lg.y));
         }
     }
     show_more(c, k, l, lg, first, (x, y));
-}
-
-/// An app's group's header: its tile and name, how many, and under the
-/// pointer its Clear.
-#[allow(clippy::too_many_arguments)]
-fn group_head(
-    c: &mut Canvas,
-    k: &Colors,
-    l: &List,
-    laid: &Laid,
-    lg: &LaidGroup,
-    first: &Notice,
-    (x, hy): (f32, f32),
-) {
-    let grp = &l.groups[lg.i];
-    tile(c, first, x + 8., hy - 8., 16.);
-    c.bold = true;
-    let name = fit(c, &grp.app, 12, ROW_W - 120.);
-    c.text(&name, (x + 32.) as i32, hy as i32, 12, k.text);
-    let nw = c.width(&name, 12);
-    c.bold = false;
-    if grp.items.len() > 1 {
-        let count = grp.items.len().to_string();
-        c.text(
-            &count,
-            (x + 32. + nw + 8.) as i32,
-            hy as i32,
-            12,
-            k.secondary,
-        );
-    }
-    if l.hover.and_then(|h| h.group()) == Some(lg.i) {
-        let lit = l.hover == Some(NoteHit::ClearApp(lg.i));
-        let w = laid.clear_app;
-        let cx = x + ROW_W - 8. - w;
-        c.rect(
-            cx,
-            hy - 11.,
-            w,
-            22.,
-            11.,
-            veil(k, if lit { 0.2 } else { 0.08 }),
-        );
-        c.center(
-            "Clear",
-            (cx + w / 2.) as i32,
-            hy as i32,
-            12,
-            if lit { k.text } else { k.secondary },
-        );
-    }
 }
 
 /// A group's "Show more" line: a little stack of tiles and the words.
@@ -348,11 +272,15 @@ pub(super) fn notice_rows(
         };
         c.rect(sx, cy - 7., 24., 14., 7., track);
         c.circle(sx + 7. + 10. * on, cy, 5., Color::WHITE);
-        // Clear all: faint when there's nothing to clear.
+        // Clear all: all of it faint when there's nothing to clear. Words
+        // are drawn solid, so theirs is mixed with the glass.
         let (cx, cw) = laid.clear;
-        let hot = any && l.hover == Some(NoteHit::Clear);
-        let fill = veil(k, if hot { 0.16 } else { 0.08 });
-        let ink = if any { k.text } else { k.secondary };
+        let (fill, ink) = match l.hover {
+            _ if !any => (0.04, mix(glass(k).0, k.text, 0.4)),
+            Some(NoteHit::Clear) => (0.16, k.text),
+            _ => (0.08, k.text),
+        };
+        let fill = veil(k, fill);
         c.button(ox + cx, oy + top, cw, th, "Clear all", fill, ink);
     });
     if l.dnd_line > 0. {
@@ -420,7 +348,7 @@ pub(super) fn notice_rows(
             (a, 0.)
         };
         put(out, g, how, centre, clip, &mut |c| {
-            draw_group(c, k, l, laid, lg, (x, y), &moving)
+            draw_group(c, k, l, lg, (x, y), &moving)
         });
         // The ones moving on their own, each laid in at its own opacity.
         for ln in lg.notes.iter().filter(|n| moving(n) && n.alpha > 0.) {
@@ -480,13 +408,7 @@ fn privacy_line(c: &mut Canvas, k: &Colors, l: &List, (bx, bw): (f32, f32), (x, 
     let line = fit(c, &said.join("  ·  "), 12, bx - 44. - 8.);
     c.text(&line, (x + 44.) as i32, cy as i32, 12, k.text);
     let hot = l.hover == Some(NoteHit::Review);
-    c.rect(
-        x + bx,
-        cy - 11.,
-        bw,
-        22.,
-        11.,
-        veil(k, if hot { 0.2 } else { 0.1 }),
-    );
-    c.center("Review", (x + bx + bw / 2.) as i32, cy as i32, 12, k.text);
+    let fill = veil(k, if hot { 0.2 } else { 0.1 });
+    let top = cy - BUTTON_H / 2.;
+    c.button(x + bx, top, bw, BUTTON_H, "Review", fill, k.text);
 }

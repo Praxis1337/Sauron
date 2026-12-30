@@ -8,9 +8,8 @@ use super::super::{
     App, Msg,
 };
 use super::{slide::Slide, widgets::*, El};
-use crate::theme::{alpha, boxed, pad, ui_font, Btn, Colors};
+use crate::theme::{alpha, boxed, pad, Btn, Colors};
 use iced::{
-    font::Weight,
     mouse,
     widget::{button, canvas, column, container, row, scrollable, tooltip, Row, Space, Stack},
     Alignment, Color, Length, Point, Rectangle, Renderer, Theme,
@@ -125,7 +124,7 @@ impl App {
                 "Soften your screen, and rest your eyes.",
             ))
             .width(Length::Fill),
-            link(k.secondary, "How it works", Some(Msg::EyeShowInfo)),
+            quiet_link(k, "How it works", Some(Msg::EyeShowInfo)).padding(0),
         ]
         .spacing(12)
         .align_y(Alignment::End);
@@ -301,9 +300,8 @@ impl App {
                     line = line.push(btn(k, Btn::Push, None, &format!("{mins} min"), to));
                 }
             }
-            line =
-                line.push(fill_w())
-                    .push(link(k.secondary, "Cancel", Some(Msg::EyeLater(false))));
+            let cancel = quiet_link(k, "Cancel", Some(Msg::EyeLater(false)));
+            line = line.push(fill_w()).push(cancel.padding([5, 0]));
         } else {
             let k = k.faded(1. - look.later);
             if breaks == Breaks::Counting {
@@ -474,26 +472,6 @@ impl canvas::Program<Msg> for Arrow {
 
 fn arrow(down: f32, ink: Color) -> El<'static> {
     crate::layers::clean_canvas(canvas(Arrow { ink, down }).width(14).height(14))
-}
-
-/// Only words, to press.
-fn link<'a>(ink: Color, name: &'static str, msg: Option<Msg>) -> El<'a> {
-    button(
-        iced::widget::text(name)
-            .size(13)
-            .font(ui_font(Weight::Semibold)),
-    )
-    .on_press_maybe(msg)
-    .padding(0)
-    .style(move |_: &Theme, status| button::Style {
-        text_color: match status {
-            button::Status::Disabled => alpha(ink, 0.4),
-            button::Status::Hovered => alpha(ink, 0.8),
-            _ => ink,
-        },
-        ..Default::default()
-    })
-    .into()
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use crate::{
     theme::{Btn, Colors},
 };
 use iced::{
-    widget::{row, Row},
+    widget::{container, row},
     Alignment,
 };
 
@@ -22,14 +22,21 @@ impl App {
         use crate::app::desktop_clock::Change;
         use sauron::config::ClockPrefs;
         let p = self.c.desktop_clock;
-        let button = |title: &str, msg: Msg| btn(k, Btn::Push, None, title, Some(msg));
-        let stepper = |less: Msg, value: String, more: Msg| -> El<'_> {
+        // Off at its limit, where it would change nothing.
+        let step = |name: &str, change: Change| {
+            let mut after = p;
+            change.apply(&mut after);
+            let msg = (after != p).then_some(Msg::Clock(change));
+            btn(k, Btn::Push, None, name, msg)
+        };
+        // The value has a width of its own, so the buttons stay put.
+        let stepper = |less: Change, value: String, more: Change| -> El<'_> {
             row![
-                button("−", less),
-                label(value, 13, k.text),
-                button("+", more)
+                step("−", less),
+                container(label(value, 13, k.text)).center_x(84),
+                step("+", more)
             ]
-            .spacing(10)
+            .spacing(4)
             .align_y(Alignment::Center)
             .into()
         };
@@ -60,29 +67,46 @@ impl App {
         } else {
             account.message().into_owned()
         };
-        let mut actions = Row::new().spacing(6).push(btn(
+        let names: &[&str] = if account.linked {
+            &["Sign in again", "Refresh", "Syncing…"]
+        } else {
+            &["Connect Attendo", "Signing in…"]
+        };
+        let main = btn_steady(
             k,
             Btn::Push,
             None,
             account.button(),
+            names,
             (!account.busy()).then_some(Msg::Attendo(account.command())),
-        ));
-        if account.can_disconnect() {
-            actions = actions.push(btn(
+        );
+        let stacked = self.stack(260.);
+        let actions = if account.can_disconnect() {
+            let disconnect = btn(
                 k,
                 Btn::Plain,
                 None,
                 "Disconnect",
                 (!account.busy()).then_some(Msg::AttendoAskDisconnect),
-            ));
-        }
+            );
+            // The row is held at the left when it's stacked, else at the right.
+            // The main one goes there, so it stays put when the other one
+            // comes or goes.
+            if stacked {
+                row![main, disconnect].spacing(6)
+            } else {
+                row![disconnect, main].spacing(6)
+            }
+        } else {
+            row![main]
+        };
         let attendo = vec![setting_wide_marked(
             k,
             "1337 Attendo",
             self.new_mark(k, crate::app::types::section::LOG_TIME),
             Some(description),
             actions.into(),
-            self.stack(210.),
+            stacked,
         )];
 
         let goal_setting = if let Some(target) = self.attendo_goal_secs() {
@@ -105,11 +129,11 @@ impl App {
                 "Weekly goal",
                 Some("Attendo's target when linked.".into()),
                 stepper(
-                    Msg::Clock(Change::Goal(-30)),
+                    Change::Goal(-30),
                     sauron::logtime::format_hm(p.weekly_goal_secs(), true),
-                    Msg::Clock(Change::Goal(30)),
+                    Change::Goal(30),
                 ),
-                self.stack(175.),
+                self.stack(190.),
             )
         };
 
@@ -186,11 +210,11 @@ impl App {
                     "Idle after",
                     Some("No keyboard or mouse for this long.".into()),
                     stepper(
-                        Msg::Clock(Change::Idle(p.idle_mins.saturating_sub(1))),
+                        Change::Idle(p.idle_mins.saturating_sub(1)),
                         format!("{} min", p.idle_mins),
-                        Msg::Clock(Change::Idle(p.idle_mins + 1)),
+                        Change::Idle(p.idle_mins + 1),
                     ),
-                    self.stack(175.),
+                    self.stack(190.),
                 ));
                 let starts = u32::from(p.idle_mins) * 60
                     - u32::from(ClockPrefs::warns_for(p.idle_mins, p.warn_secs));

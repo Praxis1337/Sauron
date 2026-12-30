@@ -9,11 +9,11 @@ use super::super::super::{
     App, Msg, UnlockHow, VaultPick,
 };
 use super::super::{ask, modals::face::over_light, widgets::*, El};
-use crate::theme::{alpha, button_paint, pad, ui_font, Btn, Colors};
+use crate::theme::{button_paint, pad, ui_font, Btn, Colors};
 use iced::{
     font::Weight,
     widget::{button, column, container, image, row, text, Column, Row, Space, Stack},
-    Alignment, Color, Length,
+    Alignment, Length, Theme,
 };
 use sauron::vault::{self, Mode};
 use std::{
@@ -270,6 +270,10 @@ impl App {
         let named = |msg: fn(String, Vec<PathBuf>) -> Msg| {
             idle.then(|| msg(item.name.clone(), item.folders.clone()))
         };
+        // While the program that encrypts has to be installed, its notice has
+        // the page's solid button. Unlock can still be pressed: it looks for
+        // the program itself, which may be fine by then.
+        let install = self.install_first();
         let unlock = |how: UnlockHow| {
             idle.then(|| Msg::UnlockItem(item.name.clone(), item.folders.clone(), how))
         };
@@ -279,7 +283,8 @@ impl App {
             (words.to_owned(), named(Msg::LockItem))
         };
         let big = |glyph: Option<Sign>, (words, msg): (String, Option<Msg>)| -> El<'a> {
-            pill(k, Btn::Primary, glyph, words, msg)
+            let kind = if install { Btn::Push } else { Btn::Primary };
+            pill(k, kind, glyph, words, msg)
         };
         let small = |(words, msg): (String, Option<Msg>)| -> El<'a> {
             container(pill(k, Btn::Push, None, words, msg))
@@ -328,9 +333,9 @@ impl App {
                 };
                 let mut all = vec![big(Some(glyph), (words, unlock(ways[0])))];
                 if ways.len() > 1 {
-                    let others = ways[1..]
-                        .iter()
-                        .map(|how| link(k, format!("Use {}", name(how).0), k.accent, unlock(*how)));
+                    let others = ways[1..].iter().map(|how| -> El<'a> {
+                        link(k, &format!("Use {}", name(how).0), unlock(*how)).into()
+                    });
                     all.push(
                         container(Row::with_children(others).spacing(14))
                             .center_x(Length::Fill)
@@ -423,13 +428,10 @@ impl App {
                 (!self.busy).then(|| Msg::UnprotectItem(item.name.clone(), item.folders.clone()));
             all = all
                 .push(hline(k))
-                .push(link(k, "Remove encryption…".into(), k.accent, remove));
+                .push(link(k, "Remove encryption…", remove));
         }
         let words = if self.vault_more { "Less" } else { "More" };
-        Some(
-            all.push(link(k, words.into(), k.secondary, Some(Msg::VaultMore)))
-                .into(),
-        )
+        Some(all.push(quiet_link(k, words, Some(Msg::VaultMore))).into())
     }
 }
 
@@ -467,11 +469,13 @@ fn sign_top<'a>(k: Colors, sign: Sign, light: Light, t: f32) -> El<'a> {
 
 /// A round button as wide as the side.
 fn pill<'a>(k: Colors, kind: Btn, glyph: Option<Sign>, words: String, msg: Option<Msg>) -> El<'a> {
-    let ink = match kind {
-        Btn::Primary => Color::WHITE,
-        _ => k.text,
+    // Its sign is a picture, so it's told the words' colour.
+    let status = if msg.is_some() {
+        button::Status::Active
+    } else {
+        button::Status::Disabled
     };
-    let ink = if msg.is_some() { ink } else { alpha(ink, 0.4) };
+    let ink = button_paint(k, kind)(&Theme::Dark, status).text_color;
     let mut inside = Row::new().spacing(7).align_y(Alignment::Center);
     if let Some(glyph) = glyph {
         inside = inside.push(ask::small_sign(glyph, 18, ink));
@@ -487,15 +491,5 @@ fn pill<'a>(k: Colors, kind: Btn, glyph: Option<Sign>, words: String, msg: Optio
         .padding([11, 16])
         .on_press_maybe(msg)
         .style(button_paint(k, kind))
-        .into()
-}
-
-/// Only words that can be pressed.
-fn link<'a>(k: Colors, words: String, ink: Color, msg: Option<Msg>) -> El<'a> {
-    let ink = if msg.is_some() { ink } else { alpha(ink, 0.4) };
-    button(strong(words, 13, ink))
-        .padding([7, 4])
-        .on_press_maybe(msg)
-        .style(button_paint(k, Btn::Plain))
         .into()
 }

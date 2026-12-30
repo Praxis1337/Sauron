@@ -39,7 +39,7 @@ impl App {
                     "Accent colour",
                     None,
                     self.accent_swatches(k),
-                    self.stack(6. * 18. + 5. * 8.),
+                    self.stack(6. * 24. + 5. * 2.),
                 ),
             ]),
             ("Updates", vec![self.version_row(k), self.channel_row(k)]),
@@ -244,75 +244,82 @@ impl App {
         }
     }
 
-    /// What stands at the end of the version's row: what's happening while
-    /// Sauron checks or installs, else what can be done next.
+    /// What stands at the end of the version's row: what's new, beside what's
+    /// happening while Sauron checks or installs, else what can be done next.
     fn update_button(&self, k: Colors, stage: u8) -> El<'_> {
+        // The button's names, and what stands in its place while Sauron
+        // works: one width for all of them, so nothing moves.
+        const UPDATES: &str = "Updates…";
+        const CHECKING: &str = "Checking…";
+        const INSTALLING: &str = "Installing…";
+        const RESTARTING: &str = "Restarting";
+        const ALL: [&str; 4] = [UPDATES, CHECKING, INSTALLING, RESTARTING];
         let released = sauron::updates::is_released();
+        let ready = self.update_release.is_some() && released;
         let t = self.t();
-        let working = self.update_checking || self.update_busy;
-        if working {
+        let main: El = if self.update_checking || self.update_busy {
             // Busy: a spinner and what's happening; nothing to press.
-            container(
-                row![
-                    spinner(k.secondary, 13., t),
-                    label(
-                        if self.update_checking {
-                            "Checking…"
-                        } else if stage == sauron::updates::RESTARTING {
-                            "Restarting"
-                        } else {
-                            "Installing…"
-                        },
-                        13,
-                        k.secondary,
-                    ),
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-            )
-            .padding([6, 14])
-            .style(boxed(Color::TRANSPARENT, k.control_edge, 1., 8.))
-            .into()
-        } else if self.update_release.is_some() && released {
-            // Ready: the Update button, in a soft light that settles.
+            let says = |words: &'static str| -> El {
+                row![spinner(k.secondary, 13., t), strong(words, 13, k.secondary)]
+                    .spacing(5)
+                    .align_y(Alignment::Center)
+                    .into()
+            };
+            let now = if self.update_checking {
+                CHECKING
+            } else if stage == sauron::updates::RESTARTING {
+                RESTARTING
+            } else {
+                INSTALLING
+            };
+            container(steady(says(now), ALL.map(says)))
+                .padding([7, 16])
+                .style(boxed(Color::TRANSPARENT, k.control_edge, 1., 999.))
+                .into()
+        } else if ready {
+            // Ready: the Update button, in a soft light that settles. It
+            // waits for what's running, but one asked for on Dev is kept
+            // for later.
             let (glow, _) = self.update_glow();
-            row![
-                // The release notes, in the update pop-up.
-                btn(k, Btn::Plain, None, "What's new", Some(Msg::ShowUpdates)),
-                container(btn(
-                    k,
-                    Btn::Primary,
-                    Some(Icon::Download),
-                    "Update",
-                    Some(Msg::DownloadUpdate),
-                ))
-                .padding(3)
-                .style(boxed(
-                    Color::TRANSPARENT,
-                    alpha(k.accent, 0.28 * glow),
-                    3.,
-                    11.,
-                )),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center)
+            let free = !self.busy && !self.installing_helper;
+            container(btn_steady(
+                k,
+                Btn::Primary,
+                Some(Icon::Download),
+                "Update",
+                &ALL,
+                (free || self.updates_itself()).then_some(Msg::DownloadUpdate),
+            ))
+            .padding(3)
+            .style(boxed(
+                Color::TRANSPARENT,
+                alpha(k.accent, 0.28 * glow),
+                3.,
+                999.,
+            ))
             .into()
         } else {
-            row![
-                // The tour of the last big update, again.
-                btn(k, Btn::Plain, None, "What's new", Some(Msg::ShowNews)),
-                btn(
-                    k,
-                    Btn::Push,
-                    Some(Icon::Refresh),
-                    "Updates…",
-                    released.then_some(Msg::CheckUpdates),
-                ),
-            ]
+            btn_steady(
+                k,
+                Btn::Push,
+                Some(Icon::Refresh),
+                UPDATES,
+                &ALL,
+                released.then_some(Msg::CheckUpdates),
+            )
+            .into()
+        };
+        let news = if ready || self.update_busy {
+            // The release notes, in the update pop-up.
+            Msg::ShowUpdates
+        } else {
+            // The tour of the last big update, again.
+            Msg::ShowNews
+        };
+        row![btn(k, Btn::Plain, None, "What's new", Some(news)), main]
             .spacing(4)
             .align_y(Alignment::Center)
             .into()
-        }
     }
 
     /// The update channel. Moving to Dev asks first.

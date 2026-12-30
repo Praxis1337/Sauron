@@ -410,7 +410,7 @@ impl App {
 
     /// Whether new builds install without asking: always on the Dev
     /// channel, and never on Beta.
-    fn updates_itself(&self) -> bool {
+    pub(in crate::app) fn updates_itself(&self) -> bool {
         self.c.update_channel == sauron::updates::Channel::Dev
     }
 

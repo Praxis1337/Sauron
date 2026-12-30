@@ -726,7 +726,7 @@ pub(super) fn pause(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{faint, glass, rgb, SHARE_TONE};
+    use super::super::{glass, rgb, veil, SHARE_TONE};
     use super::*;
     use crate::app::desktop_clock::{bloom::Bloom, media::Playing};
     use sauron::config::ThemeMode;
@@ -986,7 +986,7 @@ mod tests {
                     };
                     let mut under = over(p, base);
                     if y == 25 {
-                        under = over(faint(0.07), ink(under, 1.));
+                        under = over(veil(&k, 0.07), ink(under, 1.));
                     }
                     for (i, ink_of) in inks.into_iter().enumerate() {
                         let c = contrast(over(ink_of, ink(under, 1.)), under);

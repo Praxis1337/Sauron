@@ -213,3 +213,8 @@ pub(super) fn updated_app(name: &str) -> (App, std::path::PathBuf) {
     app.c.beta_intro_revision = sauron::config::BETA_INTRO_REVISION;
     (app, home)
 }
+
+/// Long enough ago for a second press to count (see `focus::again`).
+pub(super) fn a_moment_ago() -> std::time::Instant {
+    std::time::Instant::now() - std::time::Duration::from_millis(600)
+}

@@ -75,13 +75,19 @@ pub(super) fn window_pixels(app: &App, renderer: &mut iced::Renderer, size: Size
 /// Every text the window shows now, in order, what is scrolled out of sight
 /// included.
 pub(super) fn window_texts(app: &App, size: Size) -> Vec<String> {
-    struct Texts(Vec<String>);
+    let places = window_places(app, size).into_iter();
+    places.map(|(text, _)| text).collect()
+}
+
+/// Every text the window shows now, and where it's laid out.
+pub(super) fn window_places(app: &App, size: Size) -> Vec<(String, Rectangle)> {
+    struct Texts(Vec<(String, Rectangle)>);
     impl Operation for Texts {
         fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
             operate(self);
         }
-        fn text(&mut self, _: Option<&Id>, _: Rectangle, text: &str) {
-            self.0.push(text.to_owned());
+        fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
+            self.0.push((text.to_owned(), bounds));
         }
     }
     let renderer = headless_renderer();
@@ -92,6 +98,33 @@ pub(super) fn window_texts(app: &App, size: Size) -> Vec<String> {
     view.as_widget_mut()
         .operate(&mut tree, Layout::new(&node), &renderer, &mut texts);
     texts.0
+}
+
+/// What the window sends when the last `name` written in it is clicked.
+pub(super) fn click(app: &App, name: &str, size: Size) -> Vec<Msg> {
+    use iced::mouse::{Button, Cursor, Event::*};
+    let places = window_places(app, size);
+    let found = places.iter().rev().find(|(text, _)| text == name);
+    let at = found.unwrap_or_else(|| panic!("no {name:?}: {places:?}")).1;
+    let renderer = headless_renderer();
+    let mut view = app.render();
+    let mut tree = Tree::new(&view);
+    let node = lay_out(&mut view, &mut tree, &renderer, size);
+    let mut said = Vec::new();
+    for event in [ButtonPressed(Button::Left), ButtonReleased(Button::Left)] {
+        let mut shell = iced::advanced::Shell::new(&mut said);
+        view.as_widget_mut().update(
+            &mut tree,
+            &iced::Event::Mouse(event),
+            Layout::new(&node),
+            Cursor::Available(at.center()),
+            &renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut shell,
+            &Rectangle::new(Point::ORIGIN, size),
+        );
+    }
+    said
 }
 
 /// A text field's state in the widget tree.

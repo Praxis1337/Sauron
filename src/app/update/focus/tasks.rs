@@ -6,12 +6,12 @@ use super::{
     TASK_SUBTASK_FIELD,
 };
 use crate::app::{
-    focus::{Leaving, Pane, Part, TaskDraft, TaskDrag},
+    focus::{again, Again, Leaving, Pane, Part, TaskDraft, TaskDrag},
     App, Msg,
 };
 use iced::{widget::text_editor, Task as Cmd};
 use sauron::focus::{self as files, Section, Task};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 impl App {
     fn focus_moved(&mut self, id: u64, section: Section) {
@@ -334,12 +334,13 @@ impl App {
                     f.clear_done_armed = None;
                     return Cmd::none();
                 }
-                let armed = f
-                    .clear_done_armed
-                    .is_some_and(|at| at.elapsed() < Duration::from_secs(4));
-                if !armed {
-                    f.clear_done_armed = Some(Instant::now());
-                    return Cmd::none();
+                match again(f.clear_done_armed) {
+                    Again::Yes => {}
+                    Again::TooSoon => return Cmd::none(),
+                    Again::First => {
+                        f.clear_done_armed = Some(Instant::now());
+                        return Cmd::none();
+                    }
                 }
                 f.clear_done_armed = None;
                 f.leaving.clear();
@@ -720,12 +721,13 @@ impl App {
                 let Some(draft) = f.task_editor.as_mut() else {
                     return Cmd::none();
                 };
-                let armed = draft
-                    .delete_armed
-                    .is_some_and(|at| at.elapsed() < Duration::from_secs(4));
-                if !armed {
-                    draft.delete_armed = Some(Instant::now());
-                    return Cmd::none();
+                match again(draft.delete_armed) {
+                    Again::Yes => {}
+                    Again::TooSoon => return Cmd::none(),
+                    Again::First => {
+                        draft.delete_armed = Some(Instant::now());
+                        return Cmd::none();
+                    }
                 }
                 let id = draft.id;
                 f.remove_task(id);

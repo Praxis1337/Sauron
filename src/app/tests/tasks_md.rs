@@ -293,6 +293,7 @@ fn a_task_popup_says_editing_is_paused_and_resumes_once_tasks_md_reads_again() {
     // Typing in the open popup changes nothing that couldn't be saved.
     flow(&mut app, F::TaskTitle("Study hard".into()));
     flow(&mut app, F::TaskDelete);
+    app.focus.task_editor.as_mut().unwrap().delete_armed = Some(a_moment_ago());
     flow(&mut app, F::TaskDelete);
     assert_eq!(app.focus.tasks[0].title, "Study");
     assert_eq!(app.focus.task_editor.as_ref().unwrap().title, "Study");

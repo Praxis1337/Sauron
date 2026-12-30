@@ -12,21 +12,21 @@
 use super::super::{widgets::*, El};
 use super::{
     super::monitor::AREAS,
-    cards::{card, card_head, chip, single_line},
+    cards::{card, card_head, chip, own_press, single_line},
     grid::TileLook,
 };
 use crate::{
     app::{App, Msg, UnlockHow},
     icons::{icon, Icon},
-    theme::{alpha, boxed, button_paint, fill, rgb, Btn, Colors},
+    theme::{alpha, boxed, button_paint, fill, mix, rgb, Btn, Colors},
 };
 use iced::{
     alignment,
-    widget::{button, column, container, row, Column, Row, Space},
-    Alignment, Color, Length,
+    widget::{button, column, container, row, text, Column, Row, Space},
+    Alignment, Border, Color, Length, Theme,
 };
 use sauron::{
-    eye_comfort::EyeTint,
+    eye_comfort::{EyeTint, INTERVAL_OPTIONS},
     home_layout::Widget,
     logtime::{DayStatus, WEEKDAY_NAMES},
     vault::{self, Mode},
@@ -57,11 +57,22 @@ fn inset(k: Colors) -> Color {
     k.chip
 }
 
+/// The room in an Eyes card `h` high: between its boxes, above and below what
+/// is in them, and between their lines. In the shortest cards it's tight, or
+/// the break lengths at the bottom would be cut.
+fn eyes_room(h: f32) -> (f32, f32, f32) {
+    if h < 300. {
+        (6., 8., 4.)
+    } else {
+        (10., 10., 6.)
+    }
+}
+
 /// A box of controls inside a card.
-fn inset_box<'a>(k: Colors, body: El<'a>) -> El<'a> {
+fn inset_box<'a>(k: Colors, pad: f32, body: El<'a>) -> El<'a> {
     container(body)
         .width(Length::Fill)
-        .padding([10, 12])
+        .padding([pad, 12.])
         .style(fill(inset(k), 12.))
         .into()
 }
@@ -456,11 +467,12 @@ impl App {
         let any_open = items.iter().any(|i| i.open);
         let (state, _, _) = self.vault_summary(k, &items);
         let lock_all = any_open.then(|| -> El<'_> {
-            button(label("Lock all", 11, k.text))
-                .padding([3, 10])
-                .on_press_maybe((!look.editing && !self.busy).then_some(Msg::LockAll))
-                .style(button_paint(k, Btn::Push))
-                .into()
+            let action = (!look.editing && !self.busy).then_some(Msg::LockAll);
+            // No higher than the header's icon, as the card is short.
+            own_press(
+                look,
+                btn(k, Btn::Push, Some(Icon::Lock), "Lock all", action).padding(SMALL),
+            )
         });
         let chips: El<'_> = if items.is_empty() {
             single_line("Protect a browser or folder to start.", 12, k.secondary)
@@ -495,28 +507,34 @@ impl App {
         let (state, _, sub) = self.vault_summary(k, &items);
         let idle = !look.editing && !self.busy;
         let action: El<'_> = if any_open {
-            btn(
-                k,
-                Btn::Push,
-                Some(Icon::Lock),
-                "Lock all",
-                idle.then_some(Msg::LockAll),
+            own_press(
+                look,
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::Lock),
+                    "Lock all",
+                    idle.then_some(Msg::LockAll),
+                ),
             )
-            .into()
         } else if matches!(self.count, Ok(n) if n > 0) {
-            btn(
-                k,
-                Btn::Push,
-                Some(Icon::LockOpen),
-                "Unlock all",
-                idle.then_some(Msg::Open(Mode::Decrypt)),
+            own_press(
+                look,
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::LockOpen),
+                    "Unlock all",
+                    idle.then_some(Msg::Open(Mode::Decrypt)),
+                ),
             )
-            .into()
         } else {
             Space::new().into()
         };
 
         let tile = |it: &VaultItem| -> El<'_> {
+            // Nothing can be locked or unlocked meanwhile.
+            let k = if self.busy { k.faded(0.5) } else { k };
             let (word, c) = if !it.managed {
                 ("Not encrypted", k.tertiary)
             } else if it.open {
@@ -551,38 +569,47 @@ impl App {
                 },
                 9.,
             ));
-            let body = container(
-                row![
-                    glyph,
-                    column![
-                        single_line(&it.name, 13, k.text),
-                        single_line(detail, 11, k.tertiary)
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                    dot(c, 7.),
+            let body = row![
+                glyph,
+                column![
+                    single_line(&it.name, 13, k.text),
+                    single_line(detail, 11, k.tertiary)
                 ]
-                .spacing(10)
-                .align_y(Alignment::Center),
+                .spacing(2)
+                .width(Length::Fill),
+                dot(c, 7.),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+            let edge = if it.open {
+                alpha(k.warning, 0.45)
+            } else {
+                k.separator
+            };
+            let shade = if k.dark { Color::WHITE } else { Color::BLACK };
+            own_press(
+                look,
+                button(body)
+                    .padding([9, 11])
+                    .width(Length::Fill)
+                    .on_press_maybe(self.vault_item_msg(it, look.editing))
+                    .style(move |_: &Theme, status| button::Style {
+                        background: Some(
+                            match status {
+                                button::Status::Hovered => mix(inset(k), shade, 0.06),
+                                button::Status::Pressed => mix(inset(k), shade, 0.1),
+                                _ => inset(k),
+                            }
+                            .into(),
+                        ),
+                        border: Border {
+                            color: edge,
+                            width: 1.,
+                            radius: 12.into(),
+                        },
+                        ..Default::default()
+                    }),
             )
-            .width(Length::Fill)
-            .padding([9, 11])
-            .style(boxed(
-                inset(k),
-                if it.open {
-                    alpha(k.warning, 0.45)
-                } else {
-                    k.separator
-                },
-                1.,
-                12.,
-            ));
-            button(body)
-                .padding(0)
-                .width(Length::Fill)
-                .on_press_maybe(self.vault_item_msg(it, look.editing))
-                .style(button_paint(k, Btn::Plain))
-                .into()
         };
         // Two per row, as many rows as fit, then "Protect a folder". The
         // header (~88 px), the hint, the gaps and the padding take ~172 px;
@@ -597,24 +624,24 @@ impl App {
                 .style(boxed(Color::TRANSPARENT, k.control_edge, 1., 12.))
                 .into()
         } else {
-            button(
-                container(
-                    row![
-                        icon(Icon::Plus, 12).color(k.secondary),
-                        label("Protect a folder", 12, k.secondary)
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
+            let paint = button_paint(k, Btn::AddRow);
+            own_press(
+                look,
+                button(
+                    row![icon(Icon::Plus, 12), text("Protect a folder").size(12)]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
                 )
-                .width(Length::Fill)
                 .padding([15, 11])
-                .style(boxed(Color::TRANSPARENT, k.control_edge, 1., 12.)),
+                .width(Length::Fill)
+                .on_press_maybe(idle.then_some(Msg::Open(Mode::Encrypt)))
+                // Its corners are those of the tiles beside it.
+                .style(move |theme: &Theme, status| {
+                    let mut style = paint(theme, status);
+                    style.border.radius = 12.into();
+                    style
+                }),
             )
-            .padding(0)
-            .width(Length::Fill)
-            .on_press_maybe(idle.then_some(Msg::Open(Mode::Encrypt)))
-            .style(button_paint(k, Btn::Plain))
-            .into()
         };
         cells.push(last);
         let mut grid = Column::new().spacing(8);
@@ -655,24 +682,31 @@ impl App {
 
     // ---------------------------------------------------------------- Eyes
 
-    /// The warmth colours, as small round buttons.
-    fn tint_swatches<'a>(&self, k: Colors, size: f32, editing: bool) -> El<'a> {
+    /// The warmth colours, as round spots of `size`, each in a round button
+    /// `big` wide with a ring around it.
+    fn tint_swatches<'a>(&self, k: Colors, size: f32, big: f32, editing: bool) -> El<'a> {
         let ec = &self.c.eye_comfort;
-        let mut r = Row::new().spacing(6).align_y(Alignment::Center);
+        let mut r = Row::new();
         for t in EyeTint::ALL {
             let on = t == ec.tint;
             r = r.push(
-                button(
-                    container(Space::new().width(size).height(size)).style(boxed(
-                        rgb(t.swatch_hex()),
-                        if on { k.text } else { Color::TRANSPARENT },
-                        2.,
-                        size / 2.,
-                    )),
-                )
-                .padding(0)
-                .on_press_maybe((!editing).then_some(Msg::EyeTint(t)))
-                .style(button_paint(k, Btn::Plain)),
+                button(container(dot(rgb(t.swatch_hex()), size)).center(Length::Fill))
+                    .width(big)
+                    .height(big)
+                    .padding(0)
+                    .on_press_maybe((!editing).then_some(Msg::EyeTint(t)))
+                    .style(move |_: &Theme, status| button::Style {
+                        border: Border {
+                            color: match status {
+                                _ if on => k.text,
+                                button::Status::Hovered | button::Status::Pressed => k.control_edge,
+                                _ => Color::TRANSPARENT,
+                            },
+                            width: 2.,
+                            radius: (big / 2.).into(),
+                        },
+                        ..Default::default()
+                    }),
             );
         }
         r.into()
@@ -690,8 +724,32 @@ impl App {
         )
     }
 
+    /// How long between breaks, by these names, `width` wide. Only while
+    /// they're on, as on the Eyes page; in Customize just its place is kept.
+    fn break_lengths<'a>(
+        &self,
+        k: Colors,
+        names: [&'static str; 3],
+        width: f32,
+        editing: bool,
+    ) -> Option<El<'a>> {
+        let ec = &self.c.eye_comfort;
+        if !ec.reminder_enabled {
+            return None;
+        }
+        if editing {
+            return Some(Space::new().height(32).into());
+        }
+        let every = names
+            .into_iter()
+            .zip(INTERVAL_OPTIONS)
+            .map(|(name, mins)| (name, Msg::EyeInterval(mins), mins == ec.interval_mins))
+            .collect();
+        Some(chart_segments(k, every, self.slid("eye-every"), width))
+    }
+
     /// Eyes Tall: break countdown header, Screen coat group, and Breaks group.
-    pub(super) fn eyes_tall(&self, k: Colors, look: TileLook) -> El<'_> {
+    pub(super) fn eyes_tall(&self, k: Colors, w: f32, h: f32, look: TileLook) -> El<'_> {
         let ec = &self.c.eye_comfort;
         let idle = !look.editing;
         let mins = self.eyes.timer.remaining_secs().div_ceil(60);
@@ -705,7 +763,7 @@ impl App {
             switch(
                 k,
                 ec.dim_enabled,
-                14,
+                16,
                 self.flip("eye_dim"),
                 Msg::EyeDimToggle,
             )
@@ -716,7 +774,7 @@ impl App {
             switch(
                 k,
                 ec.reminder_enabled,
-                14,
+                16,
                 self.flip("eye_reminder"),
                 Msg::EyeReminderToggle,
             )
@@ -728,24 +786,17 @@ impl App {
             )
             .into()
         };
-        let mut intervals = Row::new().spacing(2);
-        for m in sauron::eye_comfort::INTERVAL_OPTIONS {
-            let on = ec.interval_mins == m;
-            intervals = intervals.push(
-                button(
-                    container(label(
-                        format!("{m}m"),
-                        11,
-                        if on { k.text } else { k.secondary },
-                    ))
-                    .width(Length::Fill)
-                    .align_x(alignment::Horizontal::Center),
-                )
-                .width(Length::Fill)
-                .padding([4, 0])
-                .on_press_maybe((idle && ec.reminder_enabled).then_some(Msg::EyeInterval(m)))
-                .style(button_paint(k, if on { Btn::Push } else { Btn::Plain })),
-            );
+        let (gap, pad, line) = eyes_room(h);
+        // What the card and its boxes leave between their sides.
+        let inside = w - 52.;
+        // The six colours side by side, in the narrowest card too.
+        let big = (inside / 6.).min(24.);
+        let mut breaks =
+            column![row![strong("Breaks", 12, k.text), fill_w(), breaks_switch]
+                .align_y(Alignment::Center)]
+            .spacing(line);
+        if let Some(lengths) = self.break_lengths(k, ["20m", "30m", "40m"], inside, look.editing) {
+            breaks = breaks.push(lengths);
         }
         card(
             k,
@@ -767,10 +818,15 @@ impl App {
                 ),
                 inset_box(
                     k,
+                    pad,
                     column![
                         row![
-                            strong("Screen coat", 12, k.text),
-                            fill_w(),
+                            // Gives way, so the switch is always whole.
+                            container(
+                                strong("Screen coat", 12, k.text).wrapping(text::Wrapping::None)
+                            )
+                            .width(Length::Fill)
+                            .clip(true),
                             label(
                                 if ec.dim_enabled {
                                     format!("{}%", ec.dim_level)
@@ -785,31 +841,22 @@ impl App {
                         .spacing(6)
                         .align_y(Alignment::Center),
                         self.coat_slider(k, look.editing),
-                        container(self.tint_swatches(k, 14., look.editing))
+                        container(self.tint_swatches(k, 14., big, look.editing))
                             .width(Length::Fill)
                             .align_x(alignment::Horizontal::Center),
                     ]
-                    .spacing(8)
+                    .spacing(line)
                     .into()
                 ),
-                inset_box(
-                    k,
-                    column![
-                        row![strong("Breaks", 12, k.text), fill_w(), breaks_switch]
-                            .align_y(Alignment::Center),
-                        container(intervals).padding(2).style(fill(k.track, 8.)),
-                    ]
-                    .spacing(6)
-                    .into()
-                ),
+                inset_box(k, pad, breaks.into()),
             ]
-            .spacing(10)
+            .spacing(gap)
             .height(Length::Fill),
         )
     }
 
     /// Eyes Large: full-width break status, screen coat, warmth, and break interval.
-    pub(super) fn eyes_large(&self, k: Colors, look: TileLook) -> El<'_> {
+    pub(super) fn eyes_large(&self, k: Colors, w: f32, h: f32, look: TileLook) -> El<'_> {
         let ec = &self.c.eye_comfort;
         let idle = !look.editing;
         let mins = self.eyes.timer.remaining_secs().div_ceil(60);
@@ -818,30 +865,11 @@ impl App {
         } else {
             "Breaks off".to_string()
         };
-        let mut intervals = Row::new().spacing(2);
-        for m in sauron::eye_comfort::INTERVAL_OPTIONS {
-            let on = ec.interval_mins == m;
-            intervals = intervals.push(
-                button(
-                    container(label(
-                        format!("{m} min"),
-                        11,
-                        if on { k.text } else { k.secondary },
-                    ))
-                    .width(Length::Fill)
-                    .align_x(alignment::Horizontal::Center),
-                )
-                .width(Length::Fill)
-                .padding([5, 0])
-                .on_press_maybe((idle && ec.reminder_enabled).then_some(Msg::EyeInterval(m)))
-                .style(button_paint(k, if on { Btn::Push } else { Btn::Plain })),
-            );
-        }
         let coat_switch: El<'_> = if idle {
             switch(
                 k,
                 ec.dim_enabled,
-                14,
+                18,
                 self.flip("eye_dim"),
                 Msg::EyeDimToggle,
             )
@@ -852,13 +880,36 @@ impl App {
             switch(
                 k,
                 ec.reminder_enabled,
-                14,
+                18,
                 self.flip("eye_reminder"),
                 Msg::EyeReminderToggle,
             )
         } else {
-            Space::new().into()
+            let every = if ec.reminder_enabled {
+                format!("{} min", ec.interval_mins)
+            } else {
+                "Off".into()
+            };
+            label(every, 11, k.tertiary).into()
         };
+        let (gap, pad, line) = eyes_room(h);
+        // "every" goes on to the lengths under it.
+        let title_breaks = if ec.reminder_enabled {
+            "Breaks every"
+        } else {
+            "Breaks"
+        };
+        let mut breaks = column![
+            row![strong(title_breaks, 12, k.text), fill_w(), breaks_switch]
+                .align_y(Alignment::Center)
+        ]
+        .spacing(line);
+        // As wide as the card and its boxes leave between their sides.
+        if let Some(lengths) =
+            self.break_lengths(k, ["20 min", "30 min", "40 min"], w - 60., look.editing)
+        {
+            breaks = breaks.push(lengths);
+        }
         card(
             k,
             false,
@@ -879,6 +930,7 @@ impl App {
                 ),
                 inset_box(
                     k,
+                    pad,
                     column![
                         row![
                             strong("Screen coat", 12, k.text),
@@ -900,25 +952,16 @@ impl App {
                         row![
                             label("Warmth", 11, k.tertiary),
                             fill_w(),
-                            self.tint_swatches(k, 16., look.editing)
+                            self.tint_swatches(k, 16., 24., look.editing)
                         ]
                         .align_y(Alignment::Center),
                     ]
-                    .spacing(8)
+                    .spacing(line)
                     .into()
                 ),
-                inset_box(
-                    k,
-                    column![
-                        row![strong("Breaks every", 12, k.text), fill_w(), breaks_switch]
-                            .align_y(Alignment::Center),
-                        container(intervals).padding(2).style(fill(k.track, 8.)),
-                    ]
-                    .spacing(8)
-                    .into()
-                ),
+                inset_box(k, pad, breaks.into()),
             ]
-            .spacing(10)
+            .spacing(gap)
             .width(Length::Fill)
             .height(Length::Fill),
         )

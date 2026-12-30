@@ -119,10 +119,7 @@ impl App {
         let title = section_title(k, SECTIONS[open].1);
         let mut page = Column::new();
         if open == section::ENCRYPTION {
-            let how = button(strong("How it works", 13, k.accent))
-                .padding([4, 2])
-                .on_press(Msg::ShowHowKept)
-                .style(button_paint(k, Btn::Plain));
+            let how = link(k, "How it works", Some(Msg::ShowHowKept));
             page = page.push(row![title, fill_w(), how].align_y(Alignment::Center));
             // The program that encrypts shows only when it needs something.
             if let Some(notice) = self.program_notice(k, true) {

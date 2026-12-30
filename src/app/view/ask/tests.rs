@@ -437,6 +437,37 @@ fn every_other_question_has_its_words() {
 }
 
 #[test]
+fn copying_the_invite_moves_nothing() {
+    use iced::advanced::{layout::Limits, widget::Tree, Layout};
+    fn places(at: Layout<'_>, all: &mut Vec<iced::Rectangle>) {
+        all.push(at.bounds());
+        at.children().for_each(|child| places(child, all));
+    }
+    let (mut app, home) = ready("ask-invite");
+    app.open(Modal::Discord);
+    let pen = crate::glass_card::tests::renderer();
+    let laid = |app: &App, name: &str| {
+        let q = ask(app);
+        assert_eq!(names(&q), ["Close", name, "Open Discord"]);
+        let mut body = app.ask_body(app.k(), &q, 1.);
+        let mut tree = Tree::new(&body);
+        let room = Limits::new(iced::Size::ZERO, iced::Size::new(WIDTH, 3000.));
+        let node = body.as_widget_mut().layout(&mut tree, &pen, &room);
+        let mut all = Vec::new();
+        places(Layout::new(&node), &mut all);
+        all
+    };
+    let before = laid(&app, "Copy link");
+    app.discord_copied_at = Some(Instant::now());
+    let after = laid(&app, "Copied");
+    assert_eq!(before.len(), after.len());
+    // Only the word itself, in the middle of its button.
+    let moved = before.iter().zip(&after).filter(|(a, b)| a != b);
+    assert_eq!(moved.count(), 1);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn an_answered_question_leaves_and_never_holds_anything_up() {
     let (mut app, home) = ready("ask-leaves");
     app.focused = true;

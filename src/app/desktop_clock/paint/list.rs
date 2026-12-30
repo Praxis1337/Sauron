@@ -60,8 +60,6 @@ pub(super) const VIEW_TOP: f32 = TOOLS.0 + TOOLS.1 + 6.;
 pub(super) const SIDE: f32 = 10.;
 /// The groups' width.
 pub(super) const ROW_W: f32 = LIST_W - 2. * SIDE;
-/// A group's header's height.
-pub(super) const G_HEAD: f32 = 30.;
 /// The room between groups.
 const G_GAP: f32 = 6.;
 /// A notification's padding.
@@ -94,7 +92,7 @@ const FULL_LINES: usize = 40;
 /// One notification laid out: where it is in the list (`idx`) and in its
 /// group (`j`); its top and height in the list, as moving now, and the
 /// height it has at rest; its lines; whether it has more than they show;
-/// its buttons (label, left edge, width) and their top; how it moves.
+/// how it moves.
 pub struct LaidNote {
     pub idx: usize,
     pub j: usize,
@@ -104,8 +102,6 @@ pub struct LaidNote {
     pub(super) rest_h: f32,
     pub(super) lines: Vec<String>,
     pub more_text: bool,
-    pub(super) buttons: Vec<(String, f32, f32)>,
-    pub(super) buttons_y: f32,
     /// Shown at this much, slid right by `dx`, risen by `rise` as it comes
     /// in, and lit by `glow` while new.
     pub(super) alpha: f32,
@@ -121,8 +117,6 @@ pub struct LaidGroup {
     pub i: usize,
     pub y: f32,
     pub h: f32,
-    /// Its header's height: none for the list's one group.
-    pub(super) head: f32,
     pub(super) alpha: f32,
     pub(super) dx: f32,
     pub notes: Vec<LaidNote>,
@@ -133,7 +127,7 @@ pub struct LaidGroup {
 /// shown is and how tall all of it is, the card's height, the groups, how
 /// many notifications wait below the part shown and the width of the chip
 /// that says so; the toolbar's parts (the title shown, Do not disturb's
-/// and Clear all's left edge and width) and each group's Clear (width).
+/// and Clear all's left edge and width).
 pub struct Laid {
     pub top: f32,
     pub view: f32,
@@ -145,7 +139,6 @@ pub struct Laid {
     pub(super) title: bool,
     pub(super) dnd: (f32, f32),
     pub(super) clear: (f32, f32),
-    pub(super) clear_app: f32,
     /// The camera's line is there, and its Review button (left, width).
     pub(super) privacy: Option<(f32, f32)>,
 }
@@ -165,8 +158,6 @@ pub enum NoteHit {
     Clear,
     /// Review on the camera's line: Monitor.
     Review,
-    /// A group's Clear: all of the app's go.
-    ClearApp(usize),
     /// A group's "Show more" line.
     More(usize),
     /// A notification: it opens what it's about.
@@ -175,33 +166,15 @@ pub enum NoteHit {
     Dismiss(usize, usize),
     /// Its chevron: its whole text, or back to its first lines.
     Expand(usize, usize),
-    /// One of its buttons.
-    Button(usize, usize, usize),
     /// The chip saying how many more wait below: it scrolls to them.
     Below,
 }
 
 impl NoteHit {
-    /// The group it's in, if any.
-    pub(super) fn group(self) -> Option<usize> {
-        match self {
-            NoteHit::ClearApp(i)
-            | NoteHit::More(i)
-            | NoteHit::Open(i, _)
-            | NoteHit::Dismiss(i, _)
-            | NoteHit::Expand(i, _)
-            | NoteHit::Button(i, ..) => Some(i),
-            _ => None,
-        }
-    }
-
     /// The notification it's on, if any.
     pub(super) fn note(self) -> Option<(usize, usize)> {
         match self {
-            NoteHit::Open(i, j)
-            | NoteHit::Dismiss(i, j)
-            | NoteHit::Expand(i, j)
-            | NoteHit::Button(i, j, _) => Some((i, j)),
+            NoteHit::Open(i, j) | NoteHit::Dismiss(i, j) | NoteHit::Expand(i, j) => Some((i, j)),
             _ => None,
         }
     }
@@ -226,12 +199,10 @@ fn body_lines(c: &mut Canvas, n: &Notice) -> (Vec<String>, Vec<String>) {
     (short, all)
 }
 
-/// A notification's height at rest: its padding, title, lines and buttons,
-/// and never less than its icon needs.
-fn note_h(lines: usize, buttons: bool) -> f32 {
-    let h =
-        N_PAD + TITLE_H + LINE_H * lines as f32 + if buttons { 8. + BUTTON_H } else { 0. } + N_PAD
-            - 1.;
+/// A notification's height at rest: its padding, title and lines, and never
+/// less than its icon needs.
+fn note_h(lines: usize) -> f32 {
+    let h = N_PAD + TITLE_H + LINE_H * lines as f32 + N_PAD - 1.;
     h.max(2. * N_PAD + ICON)
 }
 
@@ -253,17 +224,21 @@ fn openness(l: &List, app: &str) -> f32 {
 pub fn list_layout(fonts: &mut Fonts, l: &List) -> Laid {
     let mut c = Canvas::new(fonts, 1, 1);
     let any = !l.items.is_empty();
-    let clear_w = c.width("Clear all", 12) + 22.;
+    // The buttons' labels are bold. Clear all has only as much room round it
+    // as Do not disturb, or the title beside them wouldn't fit.
+    c.bold = true;
+    let clear_w = c.width("Clear all", 12) + 18.;
+    let review_w = c.width("Review", 12) + 22.;
+    c.bold = false;
     let clear_x = LIST_W - 14. - clear_w;
     let dnd_w = 10. + 12. + 7. + c.width("Do not disturb", 12) + 8. + 24. + 8.;
     // The title when it fits; else Do not disturb takes the left.
     let title = 18. + c.width("Notifications", 15) + 8. <= clear_x - 6. - dnd_w;
     let dnd_x = if title { clear_x - 6. - dnd_w } else { 14. };
-    let clear_app = c.width("Clear", 12) + 18.;
-    let privacy = l.privacy.any().then(|| {
-        let w = c.width("Review", 12) + 22.;
-        (LIST_W - 14. - 6. - w, w)
-    });
+    let privacy = l
+        .privacy
+        .any()
+        .then_some((LIST_W - 14. - 6. - review_w, review_w));
     let top =
         VIEW_TOP + if privacy.is_some() { PRIV_ROOM } else { 0. } + DND_ROOM * ease(l.dnd_line);
     let mut groups = Vec::new();
@@ -276,8 +251,7 @@ pub fn list_layout(fonts: &mut Fonts, l: &List) -> Laid {
             .map_or(0., |(_, p)| ease(*p));
         let open = openness(l, &g.app);
         let gy = y;
-        let head = if g.app.is_empty() { 0. } else { G_HEAD };
-        let mut ny = gy + head;
+        let mut ny = gy;
         let mut notes = Vec::new();
         for (j, &idx) in g.items.iter().enumerate() {
             let Some(n) = l.items.get(idx) else {
@@ -291,11 +265,7 @@ pub fn list_layout(fonts: &mut Fonts, l: &List) -> Laid {
             let full = l.full.contains(&n.key());
             let more_text = all.len() > short.len();
             let lines = if full { all } else { short };
-            // On the list a click opens it, its × dismisses it: the app's
-            // own buttons are for its banner.
-            let buttons = Vec::new();
-            let rest_h = note_h(lines.len(), !buttons.is_empty());
-            let buttons_y = N_PAD + TITLE_H + LINE_H * lines.len() as f32 + 8.;
+            let rest_h = note_h(lines.len());
             // Going: it slides out to the right, then its room closes.
             let (mut alpha, mut dx, mut room) = (shown, 0., shown);
             if let Some((_, p)) = l.going.iter().find(|(k, _)| *k == n.key()) {
@@ -327,8 +297,6 @@ pub fn list_layout(fonts: &mut Fonts, l: &List) -> Laid {
                 rest_h,
                 lines,
                 more_text,
-                buttons,
-                buttons_y,
                 alpha,
                 dx,
                 rise,
@@ -346,7 +314,6 @@ pub fn list_layout(fonts: &mut Fonts, l: &List) -> Laid {
             i,
             y: gy,
             h,
-            head,
             alpha: 1. - leave,
             dx: ROW_W * 1.1 * leave,
             notes,
@@ -366,7 +333,9 @@ pub fn list_layout(fonts: &mut Fonts, l: &List) -> Laid {
         .flat_map(|g| &g.notes)
         .filter(|n| n.y + n.h * 0.5 > bottom && n.alpha > 0.)
         .count();
+    c.bold = true;
     let below_w = c.width(&format!("↓ {below} more"), 12) + 22.;
+    c.bold = false;
     Laid {
         top,
         view,
@@ -378,7 +347,6 @@ pub fn list_layout(fonts: &mut Fonts, l: &List) -> Laid {
         title,
         dnd: (dnd_x, dnd_w),
         clear: (clear_x, clear_w),
-        clear_app,
         privacy,
     }
 }
@@ -386,7 +354,7 @@ pub fn list_layout(fonts: &mut Fonts, l: &List) -> Laid {
 /// The chip saying how many wait below, on the card: left, top, width,
 /// height.
 pub(super) fn below_chip(laid: &Laid) -> (f32, f32, f32, f32) {
-    let (w, h) = (laid.below_w, 24.);
+    let (w, h) = (laid.below_w, BUTTON_H);
     ((LIST_W - w) / 2., laid.top + laid.view - 10. - h, w, h)
 }
 
@@ -415,8 +383,8 @@ pub fn notes_hit(
         return None;
     }
     if let Some((bx, bw)) = laid.privacy {
-        let top = VIEW_TOP + (PRIV_ROOM - 8. - 22.) / 2.;
-        if inside((bx, bw), lx) && inside((top, 22.), y) {
+        let top = VIEW_TOP + (PRIV_ROOM - 8. - BUTTON_H) / 2.;
+        if inside((bx, bw), lx) && inside((top, BUTTON_H), y) {
             return Some(NoteHit::Review);
         }
     }
@@ -437,10 +405,6 @@ pub fn notes_hit(
         .groups
         .iter()
         .find(|g| g.dx == 0. && (g.y..g.y + g.h).contains(&cy))?;
-    if cy < g.y + g.head {
-        let clear = ROW_W - 8. - laid.clear_app;
-        return (rx >= clear).then_some(NoteHit::ClearApp(g.i));
-    }
     if let Some(n) = g.notes.iter().find(|n| (n.y..n.y + n.h).contains(&cy)) {
         let (nx, ny) = (rx, cy - n.y);
         let near = |px: f32, py: f32| (nx - px).abs() < 12. && (ny - py).abs() < 12.;
@@ -449,15 +413,6 @@ pub fn notes_hit(
         }
         if n.more_text && near(ROW_W - 19., n.h - 19.) {
             return Some(NoteHit::Expand(g.i, n.j));
-        }
-        if inside((n.buttons_y, BUTTON_H), ny) {
-            if let Some(b) = n
-                .buttons
-                .iter()
-                .position(|(_, bx, bw)| inside((*bx, *bw), nx))
-            {
-                return Some(NoteHit::Button(g.i, n.j, b));
-            }
         }
         return Some(NoteHit::Open(g.i, n.j));
     }
@@ -623,12 +578,11 @@ mod tests {
         let (bx, by, bw, _) = below_chip(&laid);
         assert_eq!(hit(&laid, 0., bx + bw / 2., by + 5.), Some(NoteHit::Below));
         // Scrolled to the end: the app's own buttons stay off the list, a
-        // click there opens it.
+        // click where they'd be opens it.
         let end = laid.most_scroll();
         let laid = list_layout(&mut fonts, &list(&t, &groups, end, &[], &[]));
         assert_eq!(laid.below, 0);
         let last = laid.groups[0].notes.last().unwrap();
-        assert!(last.buttons.is_empty());
         let y = at(&laid, last.y + last.h - 12.) - end;
         assert_eq!(hit(&laid, end, SIDE + 120., y), Some(NoteHit::Open(0, 5)));
         // One gone gives up its room; so does the list cleared.
@@ -656,7 +610,9 @@ mod tests {
         assert_eq!(with.top, laid.top + PRIV_ROOM);
         let (rx, rw) = with.privacy.unwrap();
         let ry = VIEW_TOP + (PRIV_ROOM - 8.) / 2.;
-        assert_eq!(hit(&with, 0., rx + rw / 2., ry), Some(NoteHit::Review));
+        for y in [ry - 11.5, ry, ry + 11.5] {
+            assert_eq!(hit(&with, 0., rx + rw / 2., y), Some(NoteHit::Review));
+        }
         assert_eq!(hit(&with, 0., 60., ry), None);
         // Nothing to show: the card says so.
         let empty = Tray::default();

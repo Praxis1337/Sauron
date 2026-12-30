@@ -10,6 +10,10 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+/// How long browsers asked to close have before they can be asked again: one
+/// may be waiting for an answer about its tabs.
+const CLOSING: Duration = Duration::from_secs(6);
+
 impl App {
     /// Adds a folder to the setup, or first asks about it when encrypting
     /// it could hide apps or break tools while it's locked.
@@ -382,7 +386,10 @@ impl App {
             Msg::GuideRecheck => return self.guide_recheck(),
             Msg::GuideRunning(open) => {
                 self.guide_open = open;
-                if self.guide_open.is_empty() && self.error.starts_with("Clos") {
+                let closed = self.guide_open.is_empty() && self.error.starts_with("Clos");
+                let gave_up = self.error.starts_with("Closing")
+                    && self.guide_closing.is_none_or(|at| at.elapsed() >= CLOSING);
+                if closed || gave_up {
                     self.error.clear();
                 }
             }
@@ -394,6 +401,7 @@ impl App {
                     sauron::browsers::close(&pids);
                 }
                 self.error = "Closing them…".into();
+                self.guide_closing = Some(Instant::now());
                 return self.guide_recheck();
             }
             Msg::GuideBack => {

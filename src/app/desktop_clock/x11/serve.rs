@@ -4,7 +4,7 @@
 //! waits for the next.
 use super::{
     above::Above,
-    apps::{app_window, open_notice, open_player, press_button, started, Opening},
+    apps::{app_window, open_notice, open_player, started, Opening},
     desktop::{glass, ClockLook, Desktop},
     dock::Dock,
     list::{laid_list, list_of, note_at, ListMoves, Press, SWIPE_AWAY, SWIPE_START, WHEEL},
@@ -622,21 +622,6 @@ pub(super) fn serve(
                                     send(Output::Review);
                                     open_card = None;
                                 }
-                                Some(NoteHit::ClearApp(i)) => {
-                                    if let Some(g) = groups.get(i) {
-                                        if !motion {
-                                            tray.dismiss_app(&g.app);
-                                        } else {
-                                            // Only the group's ones now.
-                                            let keys: Vec<u64> = g
-                                                .items
-                                                .iter()
-                                                .filter_map(|&k| tray.list.get(k).map(|n| n.key()))
-                                                .collect();
-                                            moves.go_all(tray, &keys, now, true);
-                                        }
-                                    }
-                                }
                                 Some(NoteHit::More(i)) => {
                                     if let Some(g) = groups.get(i) {
                                         let opening = !tray.is_open(&g.app);
@@ -655,14 +640,6 @@ pub(super) fn serve(
                                 Some(NoteHit::Dismiss(i, j)) => {
                                     if let Some(k) = key((i, j)) {
                                         moves.go(tray, k, now, motion);
-                                    }
-                                }
-                                // The app's own button: the app does it,
-                                // and the notification goes.
-                                Some(NoteHit::Button(i, j, b)) => {
-                                    if let Some(n) = note_at(tray, &groups, (i, j)) {
-                                        press_button(&n, b, e.time);
-                                        moves.go(tray, n.key(), now, motion);
                                     }
                                 }
                                 // A click opens it, once the button's up; a

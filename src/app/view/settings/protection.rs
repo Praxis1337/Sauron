@@ -171,31 +171,25 @@ impl App {
                 k,
                 target,
                 Some(format!("{name} · logged silently")),
-                btn(
-                    k,
-                    Btn::Plain,
-                    Some(Icon::X),
-                    "",
-                    Some(Msg::DropIgnoreRule(target.clone())),
-                )
-                .padding([2, 4])
-                .into(),
+                icon_btn(k, Icon::X, 13, Some(Msg::DropIgnoreRule(target.clone()))).into(),
             ));
         }
         rows.push(
             row![
                 field(k, "IP or subnet (e.g. 10.23.1.3)", &self.ignore_host)
                     .on_input(Msg::IgnoreHost)
-                    .on_submit(Msg::SaveIgnoreRule),
+                    .on_submit(Msg::SaveIgnoreRule)
+                    .padding([7, 9]),
                 field(k, "Label (e.g. School server)", &self.ignore_label)
                     .on_input(Msg::IgnoreLabel)
-                    .on_submit(Msg::SaveIgnoreRule),
+                    .on_submit(Msg::SaveIgnoreRule)
+                    .padding([7, 9]),
                 btn(
                     k,
                     Btn::Push,
                     Some(Icon::Plus),
                     "Ignore",
-                    Some(Msg::SaveIgnoreRule)
+                    (!self.ignore_host.trim().is_empty()).then_some(Msg::SaveIgnoreRule)
                 ),
             ]
             .spacing(6)
@@ -214,9 +208,7 @@ impl App {
                 k,
                 &format!("Port {port}"),
                 Some(name.clone()),
-                btn(k, Btn::Plain, Some(Icon::X), "", Some(Msg::DropRule(*port)))
-                    .padding([2, 4])
-                    .into(),
+                icon_btn(k, Icon::X, 13, Some(Msg::DropRule(*port))).into(),
             ));
         }
         rows.push(
@@ -224,16 +216,18 @@ impl App {
                 field(k, "Port", &self.rule_port)
                     .on_input(Msg::RulePort)
                     .on_submit(Msg::SaveRule)
+                    .padding([7, 9])
                     .width(80),
                 field(k, "Label, like Lab display", &self.rule_label)
                     .on_input(Msg::RuleLabel)
-                    .on_submit(Msg::SaveRule),
+                    .on_submit(Msg::SaveRule)
+                    .padding([7, 9]),
                 btn(
                     k,
                     Btn::Push,
                     Some(Icon::Plus),
                     "Add port",
-                    Some(Msg::SaveRule)
+                    (!self.rule_port.trim().is_empty()).then_some(Msg::SaveRule)
                 ),
             ]
             .spacing(6)

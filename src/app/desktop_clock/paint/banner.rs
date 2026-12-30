@@ -8,7 +8,7 @@ use super::super::{
 use super::{
     ago,
     canvas::{between, fit, round_path, wrap, Canvas, Fonts},
-    card_left, faint,
+    card_left,
     glyphs::face,
     grown::Notes,
     veil,
@@ -82,7 +82,7 @@ pub(super) fn peek_content(c: &mut Canvas, k: &Colors, n: &Notice, p: &Peek, (ox
         x += p.bw;
     }
     if let Some((s, w)) = &p.more {
-        c.rect(x, cy - 8., *w, 16., 8., faint(0.12));
+        c.rect(x, cy - 8., *w, 16., 8., veil(k, 0.12));
         c.center(s, (x + w / 2.) as i32, cy as i32, 11, k.text);
     }
 }
@@ -105,17 +105,18 @@ pub enum BannerHit {
 }
 
 /// The opened banner's buttons: what each does, its label, left edge
-/// (from the banner's left) and width. Two at most: Open, when there's
-/// something to open (the app's action, a GTK app's, or its window), and
-/// Dismiss.
+/// (from the banner's left) and width. Two at most: Dismiss, always in the
+/// same place, then Open, when there's something to open (the app's action,
+/// a GTK app's, or its window).
 fn full_buttons(c: &mut Canvas, n: &Notice, can_open: bool) -> Vec<(BannerHit, String, f32, f32)> {
-    let mut labels = Vec::new();
+    let mut labels = vec![(BannerHit::Read, "Dismiss".to_owned())];
     if can_open || n.gtk.is_some() {
         labels.push((BannerHit::Open, format!("Open {}", n.app)));
     }
-    labels.push((BannerHit::Read, "Dismiss".to_owned()));
+    // Measured bold, as they're drawn.
+    c.bold = true;
     let mut x = FULL_TEXT;
-    labels
+    let all = labels
         .into_iter()
         .map(|(hit, label)| {
             let label = fit(c, &label, 12, 180.);
@@ -124,7 +125,9 @@ fn full_buttons(c: &mut Canvas, n: &Notice, can_open: bool) -> Vec<(BannerHit, S
             x += w + 6.;
             (hit, label, at, w)
         })
-        .collect()
+        .collect();
+    c.bold = false;
+    all
 }
 
 /// What's under `(x, y)` in the grown window, on the opened banner.
@@ -215,8 +218,8 @@ pub(super) fn full_content(
                 a: 0.22,
                 ..k.accent
             },
-            (_, true) => faint(0.2),
-            _ => faint(0.09),
+            (_, true) => veil(k, 0.2),
+            _ => veil(k, 0.11),
         };
         c.button(ox + bx, oy + top, bw, bh, &label, fill, k.text);
     }
@@ -299,19 +302,10 @@ const ASK_GAP: f32 = 8.;
 /// to fit.
 fn ask_buttons(c: &mut Canvas, ask: &Ask) -> Vec<(usize, String, f32, f32)> {
     let room = ASK.0 - ASK_SIDE - ASK_TEXT;
+    // Measured bold, as they're drawn.
+    c.bold = true;
     let labels: Vec<String> = ask.buttons.iter().map(|l| fit(c, l, 12, 140.)).collect();
-    // The main one is bold: measured so.
-    let mut width = |i: usize, l: &str| {
-        c.bold = i == 0;
-        let w = c.width(l, 12);
-        c.bold = false;
-        w
-    };
-    let widths: Vec<f32> = labels
-        .iter()
-        .enumerate()
-        .map(|(i, l)| width(i, l))
-        .collect();
+    let widths: Vec<f32> = labels.iter().map(|l| c.width(l, 12)).collect();
     let n = labels.len() as f32;
     let gaps = ASK_GAP * (n - 1.).max(0.);
     let words: f32 = widths.iter().sum();
@@ -320,7 +314,8 @@ fn ask_buttons(c: &mut Canvas, ask: &Ask) -> Vec<(usize, String, f32, f32)> {
     let longest = level(&widths, room - gaps - pad * n);
     let mut x = ASK_TEXT;
     let all: Vec<_> = labels.into_iter().zip(widths).enumerate().collect();
-    all.into_iter()
+    let laid = all
+        .into_iter()
         .rev()
         .map(|(i, (label, w))| {
             let (label, w) = if w > longest {
@@ -334,7 +329,9 @@ fn ask_buttons(c: &mut Canvas, ask: &Ask) -> Vec<(usize, String, f32, f32)> {
             x += w + pad + ASK_GAP;
             (i, label, at, w + pad)
         })
-        .collect()
+        .collect();
+    c.bold = false;
+    laid
 }
 
 /// The widest any of `widths` may be for them all to add up to no more
@@ -429,7 +426,8 @@ pub(super) fn ask_content(
             k.text
         } else {
             let lit = if hot {
-                mix(main, Color::WHITE, 0.12)
+                // Deeper, as every solid button.
+                mix(main, Color::BLACK, if k.dark { 0.21 } else { 0.14 })
             } else {
                 main
             };
@@ -443,7 +441,7 @@ pub(super) fn ask_content(
             }
             theme::rgb(look.ink)
         };
-        c.bold = i == 0;
+        c.bold = true;
         c.center(
             &label,
             (x + bw / 2.) as i32,
@@ -474,8 +472,8 @@ mod tests {
         let y = FULL_BUTTONS.0 + 10.;
         let buttons = full_buttons(&mut Canvas::new(&mut fonts, 1, 1), &n, true);
         let hits: Vec<_> = buttons.iter().map(|b| b.0).collect();
-        assert_eq!(hits, [BannerHit::Open, BannerHit::Read]);
-        assert_eq!(buttons[1].1, "Dismiss");
+        assert_eq!(hits, [BannerHit::Read, BannerHit::Open], "Open is last");
+        assert_eq!(buttons[0].1, "Dismiss");
         for (hit, _, x, w) in &buttons {
             assert_eq!(
                 banner_hit(&mut fonts, capsule, &n, true, left + x + w / 2., y),
@@ -483,7 +481,7 @@ mod tests {
             );
         }
         // A GTK app's has its action to open, and its own buttons stay
-        // off the banner: Open and Dismiss, no more.
+        // off the banner: Dismiss and Open, no more.
         let mut gtk = n.clone();
         gtk.gtk = Some(notify::Gtk {
             app_id: "org.example.Chat".into(),
@@ -501,13 +499,13 @@ mod tests {
         });
         let b = full_buttons(&mut Canvas::new(&mut fonts, 1, 1), &gtk, false);
         let hits: Vec<_> = b.iter().map(|b| b.0).collect();
-        assert_eq!(hits, [BannerHit::Open, BannerHit::Read]);
+        assert_eq!(hits, [BannerHit::Read, BannerHit::Open]);
         gtk.app = "A very long application name indeed".into();
         let b = full_buttons(&mut Canvas::new(&mut fonts, 1, 1), &gtk, false);
         assert!(b.iter().all(|(_, _, x, w)| x + w <= NOTICE.0 - 14.));
-        // No window to open: only Dismiss.
+        // No window to open: only Dismiss, where it always is.
         let only = full_buttons(&mut Canvas::new(&mut fonts, 1, 1), &n, false);
-        assert_eq!(only.len(), 1);
+        assert_eq!(only, buttons[..1]);
         assert_eq!(
             banner_hit(&mut fonts, capsule, &n, false, left + 200., 30.),
             Some(BannerHit::Banner)

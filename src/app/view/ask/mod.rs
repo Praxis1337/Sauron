@@ -258,6 +258,9 @@ pub(in crate::app) struct Question {
     pub link: Option<Choice>,
     pub no: Option<Choice>,
     pub mid: Option<Choice>,
+    /// The name `mid` has at other times: there's always room for it, so
+    /// nothing moves when it changes.
+    pub mid_else: Option<&'static str>,
     pub yes: Option<Choice>,
     /// The solid button is red: something goes for good.
     pub red: bool,
@@ -294,6 +297,7 @@ impl Question {
             link: None,
             no: None,
             mid: None,
+            mid_else: None,
             yes: None,
             red: false,
             working: false,

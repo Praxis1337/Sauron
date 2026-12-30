@@ -9,7 +9,7 @@
 pub mod glass;
 pub mod motion;
 
-use crate::theme::{alpha, fill, mix, pad, ui_font, Colors};
+use crate::theme::{alpha, button_paint, fill, mix, pad, ui_font, Btn, Colors};
 use glass::{Baked, Glass, Look};
 pub use glass::{Band, Layer};
 use iced::{
@@ -688,6 +688,9 @@ impl<'a, M: 'a> From<Veil<'a, M>> for Element<'a, M> {
     }
 }
 
+/// Every button's words, the one to press or not.
+const NAMES: Weight = Weight::Semibold;
+
 /// A round button on the glass: the accent for the one to press, else a
 /// veil that lets the glass through.
 pub fn pill<'a, M: Clone + 'a>(
@@ -697,36 +700,26 @@ pub fn pill<'a, M: Clone + 'a>(
     main: bool,
     side: f32,
 ) -> Element<'a, M> {
-    let color = if main { Color::WHITE } else { k.text };
-    let weight = if main {
-        Weight::Semibold
-    } else {
-        Weight::Medium
-    };
     button(
-        container(text(word).size(13).font(ui_font(weight)).color(color))
+        container(text(word).size(13).font(ui_font(NAMES)))
             .height(Length::Fill)
             .align_y(alignment::Vertical::Center),
     )
     .height(BUTTON_H)
     .padding(pad(0., side, 0., side))
     .on_press(msg)
-    .style(move |_: &Theme, status| {
-        let (hover, down) = (
-            status == button::Status::Hovered,
-            status == button::Status::Pressed,
-        );
-        let back = match (main, hover, down) {
-            (true, _, true) => mix(k.accent, Color::BLACK, 0.12),
-            (true, true, _) => mix(k.accent, Color::WHITE, 0.1),
-            (true, ..) => k.accent,
-            (false, _, true) => alpha(k.text, 0.24),
-            (false, true, _) => alpha(k.text, 0.18),
-            (false, ..) => alpha(k.text, 0.1),
+    .style(move |theme: &Theme, status| {
+        if main {
+            return button_paint(k, Btn::Primary)(theme, status);
+        }
+        let back = match status {
+            button::Status::Pressed => 0.24,
+            button::Status::Hovered => 0.18,
+            _ => 0.1,
         };
         button::Style {
-            background: Some(back.into()),
-            text_color: color,
+            background: Some(alpha(k.text, back).into()),
+            text_color: k.text,
             border: iced::Border {
                 radius: (BUTTON_H / 2.).into(),
                 ..Default::default()

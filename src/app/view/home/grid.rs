@@ -12,12 +12,14 @@ use crate::{
         App, Msg,
     },
     icons::{icon, Icon},
-    theme::{alpha, boxed, button_paint, fill, mix, pad, rgb, Btn, Colors},
+    theme::{alpha, boxed, button_paint, fill, mix, pad, rgb, ui_font, Btn, Colors},
 };
 use iced::{
-    alignment, mouse,
-    widget::{button, column, container, mouse_area, pin, row, Row, Space, Stack},
-    Alignment, Color, Length, Rectangle, Shadow, Theme,
+    alignment,
+    font::Weight,
+    mouse,
+    widget::{button, column, container, mouse_area, pin, row, text, Row, Space, Stack},
+    Alignment, Border, Color, Length, Rectangle, Shadow, Theme,
 };
 use sauron::home_layout::{Placed, Shape, Widget};
 
@@ -78,7 +80,7 @@ pub(in crate::app::view) fn tile_style(
         container::Style {
             background: Some(bg.into()),
             text_color: Some(k.text),
-            border: iced::Border {
+            border: Border {
                 color: edge,
                 width: 1.,
                 radius: radius.into(),
@@ -118,45 +120,45 @@ impl App {
         if editing {
             // Hidden widgets come back from small "+" buttons. When their
             // names don't fit beside the greeting, only their icons show.
-            let hidden = shown.hidden();
+            let hidden: Vec<(Widget, bool, String)> = shown
+                .hidden()
+                .into_iter()
+                .map(|w| {
+                    let fits = shown.with_added(w, g.cols, g.rows).is_some();
+                    let name = if fits {
+                        w.name().to_string()
+                    } else {
+                        format!("{} · no room", w.name())
+                    };
+                    (w, fits, name)
+                })
+                .collect();
             let named: f32 = hidden
                 .iter()
-                .map(|w| 52. + 7. * w.name().len() as f32)
+                .map(|(_, _, name)| 52. + 8. * name.chars().count() as f32)
                 .sum();
-            let short = named > (g.width - 200.).max(0.);
-            for w in hidden {
-                let fits = shown.with_added(w, g.cols, g.rows).is_some();
+            // Tidy up, Reset and Done take the rest of the line.
+            let short = named > (g.width - 270.).max(0.);
+            for (w, fits, name) in hidden {
                 let plus = container(icon(Icon::Plus, 10).color(Color::WHITE))
                     .width(18)
                     .height(18)
                     .align_x(alignment::Horizontal::Center)
                     .align_y(alignment::Vertical::Center)
                     .style(fill(if fits { k.success } else { k.tertiary }, 9.));
-                let content: El<'_> = if short {
-                    row![
-                        plus,
-                        icon(widget_icon(w), 13).color(if fits { k.text } else { k.tertiary })
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center)
-                    .into()
+                let content: Row<'_, Msg> = if short {
+                    row![plus, icon(widget_icon(w), 13)].spacing(5)
                 } else {
                     row![
                         plus,
-                        label(
-                            if fits {
-                                w.name().to_string()
-                            } else {
-                                format!("{} · no room", w.name())
-                            },
-                            12,
-                            if fits { k.text } else { k.tertiary },
-                        )
+                        text(name)
+                            .size(13)
+                            .font(ui_font(Weight::Semibold))
+                            .wrapping(text::Wrapping::None)
                     ]
                     .spacing(7)
-                    .align_y(Alignment::Center)
-                    .into()
-                };
+                }
+                .align_y(Alignment::Center);
                 adds = adds.push(
                     button(content)
                         .padding([4, if short { 7 } else { 10 }])
@@ -213,7 +215,7 @@ impl App {
         let second: El<'_> = if editing && !shown.hidden().is_empty() {
             container(adds).padding(pad(2., 0., 0., 0.)).into()
         } else {
-            container(label(sub, 14, k.secondary).wrapping(iced::widget::text::Wrapping::None))
+            container(label(sub, 14, k.secondary).wrapping(text::Wrapping::None))
                 .padding(pad(4., 0., 0., 1.))
                 .width(Length::Fill)
                 .clip(true)
@@ -223,7 +225,7 @@ impl App {
             column![
                 container(
                     serif(greeting, if short { 34. } else { 40. }, k.text)
-                        .wrapping(iced::widget::text::Wrapping::None)
+                        .wrapping(text::Wrapping::None)
                 )
                 .width(Length::Fill)
                 .clip(true),
@@ -351,7 +353,7 @@ impl App {
         // outside it, so it hides nothing inside.
         if editing {
             for (w, r) in corners {
-                stack = stack.push(pin(hide_button(k, w)).x(r.x - 8.).y(r.y - 8.));
+                stack = stack.push(pin(hide_button(k, w)).x(r.x - 9.).y(r.y - 9.));
             }
         }
         stack.into()
@@ -415,24 +417,25 @@ impl App {
                         2.,
                     ));
                 shapes = shapes.push(
-                    button(
-                        container(glyph)
-                            .width(26)
-                            .height(22)
-                            .align_x(alignment::Horizontal::Center)
-                            .align_y(alignment::Vertical::Center)
-                            .style(fill(
-                                if on {
-                                    alpha(k.accent, 0.2)
-                                } else {
-                                    Color::TRANSPARENT
-                                },
-                                6.,
-                            )),
-                    )
-                    .padding(0)
-                    .on_press(Msg::HomeShape(w, s))
-                    .style(button_paint(k, Btn::Plain)),
+                    button(container(glyph).center(Length::Fill))
+                        .width(26)
+                        .height(24)
+                        .padding(0)
+                        .on_press(Msg::HomeShape(w, s))
+                        .style(move |_: &Theme, status| button::Style {
+                            background: match status {
+                                _ if on => Some(alpha(k.accent, 0.2).into()),
+                                button::Status::Hovered | button::Status::Pressed => {
+                                    Some(alpha(k.track, 0.9).into())
+                                }
+                                _ => None,
+                            },
+                            border: Border {
+                                radius: 6.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
                 );
             }
             let picker = container(shapes).padding(3).style(boxed(
@@ -582,7 +585,7 @@ impl App {
             Widget::LogTime => self.logtime_card(k, shape, w, h, look),
             Widget::Session => self.session_card(k, shape, look),
             Widget::Vault => self.vault_card(k, shape, h, look),
-            Widget::Eyes => self.eyes_card(k, shape, look),
+            Widget::Eyes => self.eyes_card(k, shape, w, h, look),
             Widget::Focus => self.focus_card(k, shape, h, look),
         }
     }
@@ -602,23 +605,34 @@ pub(super) fn widget_icon(w: Widget) -> Icon {
 
 /// The − that hides a widget.
 fn hide_button<'a>(k: Colors, w: Widget) -> El<'a> {
-    button(
-        container(icon(Icon::Minus, 11).color(Color::WHITE))
-            .width(22)
-            .height(22)
-            .align_x(alignment::Horizontal::Center)
-            .align_y(alignment::Vertical::Center)
-            .style(boxed(
-                if k.dark { rgb(0x5a5955) } else { rgb(0x8a8475) },
-                if k.dark { rgb(0x6b6964) } else { k.window },
-                2.,
-                11.,
-            )),
-    )
-    .padding(0)
-    .on_press(Msg::HomeHide(w))
-    .style(button_paint(k, Btn::Plain))
-    .into()
+    let (bg, edge, shade) = if k.dark {
+        (rgb(0x5a5955), rgb(0x6b6964), Color::WHITE)
+    } else {
+        (rgb(0x8a8475), k.window, Color::BLACK)
+    };
+    button(container(icon(Icon::Minus, 11)).center(Length::Fill))
+        .width(24)
+        .height(24)
+        .padding(0)
+        .on_press(Msg::HomeHide(w))
+        .style(move |_: &Theme, status| button::Style {
+            background: Some(
+                match status {
+                    button::Status::Hovered => mix(bg, shade, 0.1),
+                    button::Status::Pressed => mix(bg, shade, 0.2),
+                    _ => bg,
+                }
+                .into(),
+            ),
+            text_color: Color::WHITE,
+            border: Border {
+                color: edge,
+                width: 2.,
+                radius: 12.into(),
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 /// 0 → 1 over `span` seconds, starting `delay` seconds after `at`.

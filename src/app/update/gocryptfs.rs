@@ -14,9 +14,11 @@ impl App {
                     return Task::none();
                 }
                 if vault::gocryptfs_path(&self.p).is_ok() {
+                    // It's fine now, as after following a notice's advice:
+                    // look again, so the notice goes.
                     self.helper_ready = true;
                     self.directory_setup();
-                    return Task::none();
+                    return self.check_gocryptfs();
                 }
                 self.installing_helper = true;
                 self.helper_updating = false;

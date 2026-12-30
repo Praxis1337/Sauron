@@ -461,10 +461,8 @@ fn runs(w: &World) -> Vec<Run> {
         Some(NoteHit::Open(0, 0)),
         Some(NoteHit::Dismiss(0, 0)),
         Some(NoteHit::Expand(0, 0)),
-        Some(NoteHit::Button(0, 0, 0)),
         Some(NoteHit::Dnd),
         Some(NoteHit::Clear),
-        Some(NoteHit::ClearApp(0)),
         Some(NoteHit::More(0)),
         Some(NoteHit::Below),
     ];

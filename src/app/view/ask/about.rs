@@ -123,10 +123,13 @@ impl App {
         .lit(Light::Violet)
         .no("Close", Msg::Close)
         .yes("Open Discord", Msg::OpenUrl(crate::app::DISCORD_INVITE));
-        q.mid = Choice::new(
-            if copied { "Copied" } else { "Copy link" },
-            Msg::CopyDiscordLink,
-        );
+        let (now, other) = if copied {
+            ("Copied", "Copy link")
+        } else {
+            ("Copy link", "Copied")
+        };
+        q.mid = Choice::new(now, Msg::CopyDiscordLink);
+        q.mid_else = Some(other);
         q
     }
 }

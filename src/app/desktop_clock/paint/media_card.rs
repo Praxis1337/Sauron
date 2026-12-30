@@ -16,6 +16,7 @@ use super::{
     grown::Cards,
     rgb,
     tabs::{draw_tabs, tabs_at, Tabs},
+    veil,
 };
 use crate::theme::{mix, Colors};
 use iced::Color;
@@ -621,7 +622,7 @@ pub(super) fn media_rows(
         let (x, y) = (ox + CLOSE.0, oy + CLOSE.1);
         let lit = hover == Some(MediaHit::Close);
         if lit {
-            c.circle(x, y, SMALL, faint(0.16));
+            c.circle(x, y, SMALL, veil(k, 0.16));
         }
         cross(c, x, y, 4.5, if lit { k.text } else { grey });
     });
@@ -635,7 +636,7 @@ pub(super) fn media_rows(
         let len = b - a;
         let Some(length) = md.length else {
             // Nothing to measure: the bar, empty and faint.
-            c.rect(ox + a, y - 2.5, len, 5., 2.5, faint(0.06));
+            c.rect(ox + a, y - 2.5, len, 5., 2.5, veil(k, 0.06));
             return;
         };
         let left = format!("-{}", clock_time(length.saturating_sub(at)));
@@ -647,14 +648,14 @@ pub(super) fn media_rows(
             Some(MediaHit::Seek(f)) if can && !held => Some(f),
             _ => None,
         };
-        let back = faint(if can { 0.12 } else { 0.07 });
+        let back = veil(k, if can { 0.12 } else { 0.07 });
         let fill = if can { k.text } else { dim };
         line(c, ox + a, y, len, frac, under.is_some() || held, back, fill);
         let span = (ox + 4., ox + MEDIA.0 - 4.);
         if let Some(f) = under {
             // Where a click would go, and its time.
             let gx = ox + a + len * f;
-            c.rect(gx - 1., y - 5.5, 2., 11., 1., faint(0.45));
+            c.rect(gx - 1., y - 5.5, 2., 11., 1., veil(k, 0.45));
             knob(c, ox + a + len * frac, y, 7.);
             tip(c, gx, y, span, &clock_time(length.mul_f32(f)));
         }
@@ -699,7 +700,7 @@ pub(super) fn media_rows(
             if let Some((left, next)) = shown.more {
                 let x = ox + tile_x(n - 1, n);
                 let hot = lit(MediaHit::More(next));
-                c.rect(x, top, TILE, TILE, 7., faint(if hot { 0.2 } else { 0.1 }));
+                c.rect(x, top, TILE, TILE, 7., veil(k, if hot { 0.2 } else { 0.1 }));
                 let ink = if hot { k.text } else { grey };
                 let more = format!("+{left}");
                 c.center(&more, (x + TILE / 2.) as i32, y as i32, 10, ink);
@@ -722,13 +723,13 @@ pub(super) fn media_rows(
         for (i, label, x, w) in chips(c, named) {
             let on = cards.players[i].name == md.player;
             let hot = lit(MediaHit::Player(i));
-            let fill = faint(match (on, hot) {
+            let much = match (on, hot) {
                 (true, true) => 0.24,
                 (true, false) => 0.16,
                 (false, true) => 0.12,
                 _ => 0.07,
-            });
-            c.rect(ox + x, y - 11., w, 22., 11., fill);
+            };
+            c.rect(ox + x, y - 11., w, 22., 11., veil(k, much));
             let ink = if on || hot { k.text } else { k.secondary };
             c.center(&label, (ox + x + w / 2.) as i32, y as i32, 11, ink);
             if cards.players[i].playing {
@@ -738,32 +739,29 @@ pub(super) fn media_rows(
         // The buttons, in the middle.
         let prev = if md.can_prev { k.text } else { dim };
         let next = if md.can_next { k.text } else { dim };
+        let toggle = if md.can_toggle { k.text } else { dim };
         if lit(MediaHit::Previous) && md.can_prev {
-            c.circle(mid - STEP, y, SMALL, faint(0.16));
+            c.circle(mid - STEP, y, SMALL, veil(k, 0.16));
         }
         if lit(MediaHit::Next) && md.can_next {
-            c.circle(mid + STEP, y, SMALL, faint(0.16));
+            c.circle(mid + STEP, y, SMALL, veil(k, 0.16));
         }
-        c.circle(
-            mid,
-            y,
-            BIG,
-            faint(if lit(MediaHit::Toggle) { 0.22 } else { 0.12 }),
-        );
+        let hot = lit(MediaHit::Toggle) && md.can_toggle;
+        c.circle(mid, y, BIG, veil(k, if hot { 0.22 } else { 0.12 }));
         previous_glyph(c, mid - STEP, y, 1., prev);
         next_glyph(c, mid + STEP, y, 1., next);
-        toggle_glyph(c, mid, y, 1.1, md.playing, k.text);
+        toggle_glyph(c, mid, y, 1.1, md.playing, toggle);
         // The volume, on the right: the speaker (mute) and the slider.
         let sx = ox + SPEAKER;
         let (vx, vw) = (ox + VOLUME.0, VOLUME.1);
         let Some(v) = ui.volume else {
             // A player that keeps its volume to itself: greyed.
             speaker(c, sx, y, 0.6, dim);
-            c.rect(vx, y - 2.5, vw, 5., 2.5, faint(0.06));
+            c.rect(vx, y - 2.5, vw, 5., 2.5, veil(k, 0.06));
             return;
         };
         if lit(MediaHit::Mute) {
-            c.circle(sx, y, 12., faint(0.16));
+            c.circle(sx, y, 12., veil(k, 0.16));
         }
         let ink = if lit(MediaHit::Mute) {
             k.text
@@ -777,7 +775,8 @@ pub(super) fn media_rows(
             _ => None,
         };
         let warm = rgb(WARM);
-        line(c, vx, y, vw, v, under.is_some() || held, faint(0.12), warm);
+        let thick = under.is_some() || held;
+        line(c, vx, y, vw, v, thick, veil(k, 0.12), warm);
         let span = (ox + 4., ox + MEDIA.0 - 4.);
         let percent = |f: f32| format!("{}%", (f * 100.).round() as u32);
         if under.is_some() || held || ui.level {

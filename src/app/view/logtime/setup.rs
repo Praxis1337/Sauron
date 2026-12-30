@@ -157,6 +157,13 @@ impl App {
             .into(),
         };
 
+        column![header, container(step_body).padding(pad(slide, 0., 0., 0.)),]
+            .spacing(14)
+            .into()
+    }
+
+    /// The setup's buttons, kept in view under it.
+    pub(in crate::app::view) fn logtime_setup_foot(&self, k: Colors, step: LogTimeStep) -> El<'_> {
         let left_btn = if step == LogTimeStep::HowItWorks {
             btn(k, Btn::Push, None, "Skip", Some(Msg::LogTimeSetupDone))
         } else {
@@ -171,24 +178,11 @@ impl App {
                 Some(Msg::LogTimeSetupDone),
             )
         } else {
-            btn(
-                k,
-                Btn::Primary,
-                Some(Icon::ChevronRight),
-                "Next",
-                Some(Msg::LogTimeStepNext),
-            )
+            btn(k, Btn::Primary, None, "Next", Some(Msg::LogTimeStepNext))
         };
-        let footer = row![left_btn, fill_w(), right_btn]
+        row![fill_w(), left_btn, right_btn]
             .spacing(8)
-            .align_y(Alignment::Center);
-
-        column![
-            header,
-            container(step_body).padding(pad(slide, 0., 0., 0.)),
-            footer,
-        ]
-        .spacing(14)
-        .into()
+            .align_y(Alignment::Center)
+            .into()
     }
 }

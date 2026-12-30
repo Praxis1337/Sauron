@@ -104,7 +104,6 @@ impl App {
     /// protects the folder password and connects over QR + Bluetooth before
     /// verifying the password and pairing the phone.
     pub(super) fn phone_setup(&self, k: Colors, step: PhoneStep) -> El<'_> {
-        let idle = !self.busy;
         let idx = match step {
             PhoneStep::Security => 0,
             PhoneStep::HowItWorks => 1,
@@ -140,11 +139,6 @@ impl App {
                         k.warning,
                         "Your folder password always keeps working",
                         "Works with recent Android phones and iPhones with iOS 18 or later. Changing your folder password resets phone unlock until you pair again.",
-                    ))
-                    .push(self.buttons(
-                        k,
-                        ("Cancel", Msg::Close),
-                        ("Continue", Btn::Primary, Msg::PhoneStepNext),
                     ));
             }
             PhoneStep::HowItWorks => {
@@ -170,11 +164,6 @@ impl App {
                         k.warning,
                         "Tip: Bluetooth headphones",
                         "Music playing on Bluetooth headphones connected to this computer keeps its Bluetooth busy, so it barely hears your phone. Pause or disconnect them if connecting feels slow.",
-                    ))
-                    .push(self.buttons(
-                        k,
-                        ("Back", Msg::PhoneStepBack),
-                        ("Continue", Btn::Primary, Msg::PhoneStepNext),
                     ));
             }
             PhoneStep::Password => {
@@ -187,15 +176,7 @@ impl App {
                             k.warning,
                             "Set up encrypted folders first",
                             "Phone unlock opens your encrypted folders, and none are set up yet. Encrypt a folder in the Vault tab, then come back here.",
-                        ))
-                        .push(
-                            row![
-                                fill_w(),
-                                btn(k, Btn::Push, None, "Back", idle.then_some(Msg::PhoneStepBack)),
-                                btn(k, Btn::Primary, None, "Done", idle.then_some(Msg::Close)),
-                            ]
-                            .spacing(8),
-                        );
+                        ));
                 } else {
                     body = body
                         .push(label(
@@ -207,19 +188,6 @@ impl App {
                     if !self.error.is_empty() {
                         body = body.push(label(&self.error, 12, k.danger));
                     }
-                    body = body.push(self.buttons(
-                        k,
-                        ("Back", Msg::PhoneStepBack),
-                        (
-                            match (self.busy, self.pass.is_empty()) {
-                                (true, true) => "Saving…",
-                                (true, false) => "Checking…",
-                                (false, _) => "Pair phone",
-                            },
-                            Btn::Primary,
-                            Msg::Confirm,
-                        ),
-                    ));
                 }
             }
             PhoneStep::Done => {
@@ -238,17 +206,60 @@ impl App {
                         k.accent,
                         "Saved as \"Sauron\" on your phone",
                         "If you ever turn phone unlock off in Settings, delete the Sauron passkey from your phone's passwords too.",
-                    ))
-                    .push(
-                        row![
-                            fill_w(),
-                            btn(k, Btn::Primary, None, "Done", Some(Msg::Close)),
-                        ]
-                        .spacing(8),
-                    );
+                    ));
             }
         }
         body.into()
+    }
+
+    /// The setup's buttons, kept in view under it.
+    pub(super) fn phone_setup_foot(&self, k: Colors, step: PhoneStep) -> El<'_> {
+        let idle = !self.busy;
+        let next = |back| self.buttons(k, back, ("Continue", Btn::Primary, Msg::PhoneStepNext));
+        match step {
+            PhoneStep::Security => next(("Cancel", Msg::Close)),
+            PhoneStep::HowItWorks => next(("Back", Msg::PhoneStepBack)),
+            PhoneStep::Password if !self.has_encrypted_folders() => row![
+                fill_w(),
+                btn(
+                    k,
+                    Btn::Push,
+                    None,
+                    "Back",
+                    idle.then_some(Msg::PhoneStepBack)
+                ),
+                btn(k, Btn::Primary, None, "Done", idle.then_some(Msg::Close)),
+            ]
+            .spacing(8)
+            .into(),
+            PhoneStep::Password => {
+                let (pair, saving, checking) = ("Pair phone", "Saving…", "Checking…");
+                let name = match (self.busy, self.pass.is_empty()) {
+                    (true, true) => saving,
+                    (true, false) => checking,
+                    (false, _) => pair,
+                };
+                let sent = self.password_sent().then_some(Msg::Confirm);
+                row![
+                    fill_w(),
+                    btn(
+                        k,
+                        Btn::Push,
+                        None,
+                        "Back",
+                        idle.then_some(Msg::PhoneStepBack)
+                    ),
+                    btn_steady(k, Btn::Primary, None, name, &[pair, saving, checking], sent),
+                ]
+                .spacing(8)
+                .into()
+            }
+            PhoneStep::Done => row![
+                fill_w(),
+                btn(k, Btn::Primary, None, "Done", Some(Msg::Close)),
+            ]
+            .into(),
+        }
     }
 
     /// Waiting for the phone: animated QR viewfinder while scanning, then

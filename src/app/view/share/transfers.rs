@@ -1,6 +1,7 @@
 //! `TRANSFERS` card: incoming offers, active file/folder progress rows,
 //! received text snippets with 1-click Copy, and Retry/Resume controls.
 
+use super::Next;
 use crate::{
     app::{
         glass,
@@ -9,10 +10,11 @@ use crate::{
         App, Msg,
     },
     icons::{icon, Icon},
-    theme::{alpha, bar_paint, boxed, button_paint, fill, pad, rail, slim, Btn, Colors},
+    theme::{alpha, bar_paint, boxed, pad, rail, slim, ui_font, Btn, Colors},
 };
 use iced::{
-    widget::{button, column, container, progress_bar, row, scrollable, Column, Space},
+    font::Weight,
+    widget::{column, container, progress_bar, row, scrollable, Column},
     Alignment, Color, Length,
 };
 use sauron::share::{format_bytes, format_eta, left_out_text, TransferDirection, TransferState};
@@ -20,22 +22,7 @@ use sauron::share::{format_bytes, format_eta, left_out_text, TransferDirection, 
 impl App {
     pub(super) fn share_transfers_card(&self, k: Colors) -> El<'_> {
         let has_done = self.share.has_done();
-        let clear_color = if has_done {
-            k.accent
-        } else {
-            alpha(k.accent, 0.45)
-        };
-        let clear_btn = button(
-            column![
-                label("Clear done", 12, clear_color),
-                container(Space::new().width(62).height(1))
-                    .style(fill(alpha(clear_color, 0.65), 0.)),
-            ]
-            .spacing(1),
-        )
-        .padding([2, 2])
-        .on_press_maybe(has_done.then_some(Msg::ShareClearDone))
-        .style(button_paint(k, Btn::Plain));
+        let clear_btn = link(k, "Clear done", has_done.then_some(Msg::ShareClearDone));
 
         let header = row![caption(k, "Transfers"), fill_w(), clear_btn].align_y(Alignment::Center);
 
@@ -103,22 +90,24 @@ impl App {
         ]
         .align_y(Alignment::Center);
         let display_name = truncate_middle(&tr.name, 26);
+        // It takes the room that's left, so a long one gives way to the
+        // buttons after it.
         let name_label = |color: Color| {
+            let name = one_line(&display_name, 13., color, Some(ui_font(Weight::Semibold)));
             if tr.is_text {
-                row![
-                    icon(Icon::FileText, 12).color(k.accent),
-                    strong(display_name.clone(), 13, color),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center)
+                row![icon(Icon::FileText, 12).color(k.accent), name]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
             } else {
-                row![strong(display_name.clone(), 13, color)].align_y(Alignment::Center)
+                row![name]
             }
         };
 
         match &tr.state {
             TransferState::Connecting => column![
-                row![name_label(k.text), fill_w(), peer_tag].align_y(Alignment::Center),
+                row![name_label(k.text), peer_tag]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
                 progress_bar(0.0..=1.0, 0.12)
                     .girth(5)
                     .style(bar_paint(k.track, alpha(k.accent, 0.65))),
@@ -132,12 +121,9 @@ impl App {
                         },
                         11,
                         k.accent,
-                    ),
-                    fill_w(),
-                    button(label("Cancel", 11, k.secondary))
-                        .padding([2, 6])
-                        .on_press(Msg::ShareCancel(tr.id))
-                        .style(button_paint(k, Btn::Plain)),
+                    )
+                    .width(Length::Fill),
+                    quiet_link(k, "Cancel", Some(Msg::ShareCancel(tr.id))),
                 ]
                 .align_y(Alignment::Center),
             ]
@@ -145,7 +131,9 @@ impl App {
             .into(),
 
             TransferState::WaitingAccept => column![
-                row![name_label(k.text), fill_w(), peer_tag].align_y(Alignment::Center),
+                row![name_label(k.text), peer_tag]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
                 progress_bar(0.0..=1.0, 0.25)
                     .girth(5)
                     .style(bar_paint(k.track, alpha(k.accent, 0.8))),
@@ -158,12 +146,9 @@ impl App {
                         ),
                         11,
                         k.secondary,
-                    ),
-                    fill_w(),
-                    button(label("Cancel", 11, k.secondary))
-                        .padding([2, 6])
-                        .on_press(Msg::ShareCancel(tr.id))
-                        .style(button_paint(k, Btn::Plain)),
+                    )
+                    .width(Length::Fill),
+                    quiet_link(k, "Cancel", Some(Msg::ShareCancel(tr.id))),
                 ]
                 .align_y(Alignment::Center),
             ]
@@ -193,12 +178,8 @@ impl App {
                 column![
                     row![
                         name_label(k.text),
-                        fill_w(),
                         peer_tag,
-                        button(icon(Icon::X, 11).color(k.secondary))
-                            .padding([2, 4])
-                            .on_press(Msg::ShareCancel(tr.id))
-                            .style(button_paint(k, Btn::Plain)),
+                        icon_btn(k, Icon::X, 11, Some(Msg::ShareCancel(tr.id))),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -235,7 +216,9 @@ impl App {
                     "a file".into()
                 };
                 column![
-                    row![name_label(k.text), fill_w(), peer_tag].align_y(Alignment::Center),
+                    row![name_label(k.text), peer_tag]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
                     row![
                         label(
                             format!(
@@ -252,16 +235,14 @@ impl App {
                             None,
                             "Decline",
                             Some(Msg::ShareDecline(tr.id))
-                        )
-                        .padding([6, 13]),
+                        ),
                         btn(
                             k,
-                            Btn::Primary,
+                            self.share_btn(Next::Accept(tr.id)),
                             None,
                             "Accept",
                             Some(Msg::ShareAccept(tr.id))
-                        )
-                        .padding([6, 15]),
+                        ),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -277,25 +258,14 @@ impl App {
                 if let Some(snippet) = received_text {
                     let copied = self.share.is_text_copied(tr.id);
                     let preview = truncate_tail(snippet.trim(), 180);
-                    let copy_btn = if copied {
-                        btn(
-                            k,
-                            Btn::Push,
-                            Some(Icon::Check),
-                            "Copied",
-                            Some(Msg::ShareCopyText(tr.id)),
-                        )
-                        .padding([4, 10])
-                    } else {
-                        btn(
-                            k,
-                            Btn::Primary,
-                            None,
-                            "Copy",
-                            Some(Msg::ShareCopyText(tr.id)),
-                        )
-                        .padding([4, 12])
-                    };
+                    let copy_btn = btn_steady(
+                        k,
+                        Btn::Push,
+                        None,
+                        if copied { "Copied" } else { "Copy" },
+                        &["Copy", "Copied"],
+                        Some(Msg::ShareCopyText(tr.id)),
+                    );
                     return column![
                         row![
                             row![
@@ -327,7 +297,6 @@ impl App {
                 };
                 let mut line = row![
                     name_label(k.text),
-                    fill_w(),
                     label(
                         format!("{verb} · {}", format_bytes(tr.total_bytes)),
                         12,
@@ -342,12 +311,12 @@ impl App {
                     } else {
                         dest.parent().unwrap_or(dest).to_path_buf()
                     };
-                    line = line.push(
-                        button(icon(Icon::FolderOpen, 13).color(k.accent))
-                            .padding([3, 6])
-                            .on_press(Msg::OpenFolder(open_dir))
-                            .style(button_paint(k, Btn::Plain)),
-                    );
+                    line = line.push(icon_btn(
+                        k,
+                        Icon::FolderOpen,
+                        14,
+                        Some(Msg::OpenFolder(open_dir)),
+                    ));
                 }
                 // Never only "sent" when some of the folder wasn't.
                 match left_out_text(&tr.left_out) {
@@ -373,19 +342,18 @@ impl App {
                     } else {
                         "Retry"
                     };
-                    err_row = err_row.push(
-                        btn(
-                            k,
-                            Btn::Push,
-                            Some(Icon::Refresh),
-                            btn_label,
-                            Some(Msg::ShareRetry(tr.id)),
-                        )
-                        .padding([4, 10]),
-                    );
+                    err_row = err_row.push(btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::Refresh),
+                        btn_label,
+                        Some(Msg::ShareRetry(tr.id)),
+                    ));
                 }
                 column![
-                    row![name_label(k.text), fill_w(), peer_tag].align_y(Alignment::Center),
+                    row![name_label(k.text), peer_tag]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
                     err_row,
                 ]
                 .spacing(6)
@@ -393,24 +361,17 @@ impl App {
             }
 
             TransferState::Cancelled => {
-                let mut line = row![
-                    name_label(k.secondary),
-                    fill_w(),
-                    label("cancelled", 12, k.tertiary),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center);
+                let mut line = row![name_label(k.secondary), label("cancelled", 12, k.tertiary),]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
                 if self.share.can_retry(tr.id) {
-                    line = line.push(
-                        btn(
-                            k,
-                            Btn::Push,
-                            Some(Icon::Refresh),
-                            "Retry",
-                            Some(Msg::ShareRetry(tr.id)),
-                        )
-                        .padding([3, 10]),
-                    );
+                    line = line.push(btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::Refresh),
+                        "Retry",
+                        Some(Msg::ShareRetry(tr.id)),
+                    ));
                 }
                 line.into()
             }

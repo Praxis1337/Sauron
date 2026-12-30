@@ -206,18 +206,15 @@ impl App {
         }
         body.push(
             row![
-                btn(
+                quiet_link(
                     k,
-                    Btn::Plain,
-                    None,
                     if self.face_facts {
                         "Show less"
                     } else {
                         "Good to know"
                     },
                     Some(Msg::FaceFacts),
-                )
-                .padding([6, 0]),
+                ),
                 fill_w(),
                 self.setup_cancel(k),
                 self.setup_next(k, "Continue", true),
@@ -311,18 +308,17 @@ impl App {
                     .push(self.camera_warning(k));
             }
         }
-        let primary = if started && kind != halo::Kind::Failed {
-            self.setup_next(k, "Continue", kind == halo::Kind::Matched)
+        let (start, next, again) = ("Start", "Continue", "Try again");
+        let (name, msg) = if started && kind != halo::Kind::Failed {
+            let done = kind == halo::Kind::Matched;
+            (next, (done && !self.busy).then_some(Msg::SetupNext))
         } else {
-            btn(
-                k,
-                Btn::Primary,
-                None,
-                if started { "Try again" } else { "Start" },
+            (
+                if started { again } else { start },
                 (!self.busy && self.camera_on).then_some(Msg::FaceEnroll),
             )
-            .into()
         };
+        let primary = btn_steady(k, Btn::Primary, None, name, &[start, next, again], msg);
         body.push(Space::new().height(16))
             .push(row![self.setup_cancel(k), primary].spacing(8))
             .into()
@@ -375,11 +371,13 @@ impl App {
                 Msg::Pass,
             ));
         }
-        let turn_on = btn(
+        let (first, again) = ("Turn on", "Try again");
+        let turn_on = btn_steady(
             k,
             Btn::Primary,
             None,
-            if failed { "Try again" } else { "Turn on" },
+            if failed { again } else { first },
+            &[first, again],
             (!self.busy && self.camera_on).then_some(Msg::Confirm),
         );
         body.push(Space::new().height(16))

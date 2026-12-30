@@ -173,7 +173,10 @@ pub enum FocusMsg {
     /// A new folder inside this one (`""`: at the top level), named in the list.
     NewFolderIn(String),
     /// The pointer over a folder row, which then shows its +.
-    HoverFolder(Option<String>),
+    HoverFolder(String),
+    /// The pointer left a folder row. The row it went to may have said so
+    /// first, so only this one is let go.
+    LeaveFolder(String),
     /// The name typed for a note just made, kept with Enter or by going on
     /// to something else.
     NamingDraft(String),

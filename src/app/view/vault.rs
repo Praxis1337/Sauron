@@ -79,30 +79,35 @@ impl App {
 
     /// One round swatch per accent colour; the chosen one has a ring.
     pub(super) fn accent_swatches<'a>(&self, k: Colors) -> El<'a> {
-        let mut swatches = Row::new().spacing(8).align_y(Alignment::Center);
+        let mut swatches = Row::new().spacing(2).align_y(Alignment::Center);
         for accent in sauron::config::Accent::ALL {
             let (d, l) = crate::theme::accent_colors(accent);
             let color = rgb(if k.dark { d } else { l });
             let on = self.c.accent == accent;
-            swatches = swatches.push(
-                button(Space::new().width(18).height(18))
-                    .padding(0)
-                    .on_press(Msg::SetAccent(accent))
-                    .style(move |_: &Theme, status| button::Style {
-                        background: Some(color.into()),
-                        border: iced::Border {
-                            color: if on {
-                                k.text
-                            } else if status == button::Status::Hovered {
-                                alpha(k.text, 0.35)
-                            } else {
-                                Color::TRANSPARENT
-                            },
-                            width: if on { 2.5 } else { 2. },
-                            radius: 999.into(),
+            let swatch = button(Space::new().width(18).height(18))
+                .padding(0)
+                .on_press(Msg::SetAccent(accent))
+                .style(move |_: &Theme, status| button::Style {
+                    background: Some(color.into()),
+                    border: iced::Border {
+                        color: if on {
+                            k.text
+                        } else if status == button::Status::Hovered {
+                            alpha(k.text, 0.35)
+                        } else {
+                            Color::TRANSPARENT
                         },
-                        ..Default::default()
-                    }),
+                        width: if on { 2.5 } else { 2. },
+                        radius: 999.into(),
+                    },
+                    ..Default::default()
+                });
+            // It's small: a press just beside it counts too.
+            swatches = swatches.push(
+                button(swatch)
+                    .padding(3)
+                    .on_press(Msg::SetAccent(accent))
+                    .style(|_: &Theme, _| button::Style::default()),
             );
         }
         swatches.into()
@@ -183,15 +188,13 @@ impl App {
                 row![
                     dot(k.success, 6.),
                     label(text_label, 11, k.secondary),
-                    button(icon(Icon::X, 11).color(k.tertiary))
-                        .padding([2, 4])
-                        .on_press(Msg::ClearPassGrace)
-                        .style(button_paint(k, Btn::Plain)),
+                    icon_btn(k, Icon::X, 11, Some(Msg::ClearPassGrace)),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
-            .padding([4, 10])
+            // The X makes it as high as it needs to be, and is its round end.
+            .padding(pad(0., 0., 0., 10.))
             .style(fill(
                 alpha(k.success, if k.dark { 0.14 } else { 0.10 }),
                 999.,
@@ -259,10 +262,7 @@ impl App {
             page = page.push(one);
         }
         if all > 1 {
-            let next = button(strong("Next", 12, k.accent))
-                .padding([2, 4])
-                .on_press(Msg::NextNotice)
-                .style(button_paint(k, Btn::Plain));
+            let next = link(k, "Next", Some(Msg::NextNotice));
             page = page.push(
                 row![label(format!("{} of {all}", at + 1), 12, k.tertiary), next]
                     .spacing(6)
@@ -412,6 +412,12 @@ impl App {
             }
         }
 
+        // Its words are darker than the style's: they fade here.
+        let ink = if self.busy {
+            alpha(k.text, 0.4)
+        } else {
+            k.text
+        };
         let add_row = glass::tile(
             k,
             16.,
@@ -419,9 +425,8 @@ impl App {
             button(
                 container(
                     row![
-                        icon(Icon::Plus, 15).color(k.text),
-                        label("Protect a browser or folder", 14, k.text)
-                            .font(ui_font(Weight::Medium)),
+                        icon(Icon::Plus, 15).color(ink),
+                        label("Protect a browser or folder", 14, ink).font(ui_font(Weight::Medium)),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),

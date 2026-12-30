@@ -346,6 +346,26 @@ pub enum NoteTarget {
     Folder(String),
 }
 
+/// A press on a button that deletes only when it's pressed again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Again {
+    /// The first one: now it asks.
+    First,
+    /// The second half of a double-click, before anyone could read what it
+    /// asks: nothing happens.
+    TooSoon,
+    Yes,
+}
+
+/// What a press means now, for a button that has asked since `asked`.
+pub fn again(asked: Option<Instant>) -> Again {
+    match asked.map(|at| at.elapsed()) {
+        Some(past) if past < Duration::from_millis(500) => Again::TooSoon,
+        Some(past) if past < Duration::from_secs(4) => Again::Yes,
+        _ => Again::First,
+    }
+}
+
 /// The selected task, as the inspector's Task tab and detail popup edit it.
 #[derive(Debug)]
 pub struct TaskDraft {

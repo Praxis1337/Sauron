@@ -14,6 +14,7 @@ mod support;
 use headless::*;
 use support::*;
 
+mod buttons;
 mod eyes;
 mod face;
 mod face_changed;

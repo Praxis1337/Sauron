@@ -233,6 +233,11 @@ impl Colors {
             tooltip_text: c(0xf5f4ef, 0xf5f4ef),
         }
     }
+    /// The red behind white words. [`Colors::danger`] is for red words: in
+    /// the dark theme it's too light to read white on.
+    pub fn danger_fill(&self) -> Color {
+        rgb(if self.dark { 0xc2412f } else { 0xb42318 })
+    }
     /// Soft tint of a status color, used behind text of that color.
     pub fn tint(&self, c: Color) -> Color {
         alpha(c, if self.dark { 0.18 } else { 0.13 })
@@ -298,7 +303,13 @@ fn button_active(k: Colors, kind: Btn) -> button::Style {
     let (bg, fg, edge, border_w, radius) = match kind {
         Btn::Push => (Some(soft), k.text, k.control_edge, 1., 999.),
         Btn::Primary => (Some(k.accent), Color::WHITE, k.accent, 1., 999.),
-        Btn::Destructive => (Some(k.danger), Color::WHITE, k.danger, 1., 999.),
+        Btn::Destructive => (
+            Some(k.danger_fill()),
+            Color::WHITE,
+            k.danger_fill(),
+            1.,
+            999.,
+        ),
         Btn::Card(true) => (
             Some(if k.dark { rgb(0x3a3936) } else { Color::WHITE }),
             k.text,
@@ -363,6 +374,21 @@ fn button_active(k: Colors, kind: Btn) -> button::Style {
     }
 }
 
+/// A solid button's colour while it's pointed at: clearly deeper, and white
+/// reads better on it. Graphite is nearly black already, so it lightens.
+fn solid_hover(dark: bool, accent: sauron::config::Accent, fill: Color) -> Color {
+    let (to, by) = match (accent, dark) {
+        (sauron::config::Accent::Graphite, true) => (Color::WHITE, 0.09),
+        (sauron::config::Accent::Graphite, false) => (Color::WHITE, 0.12),
+        (_, true) => (Color::BLACK, 0.21),
+        (_, false) => (Color::BLACK, RED_HOVER),
+    };
+    mix(fill, to, by)
+}
+
+/// How much deeper red gets while it's pointed at, in both themes.
+const RED_HOVER: f32 = 0.14;
+
 fn button_hovered(k: Colors, kind: Btn) -> button::Style {
     let mut a = button_active(k, kind);
     let shade = if k.dark { Color::WHITE } else { Color::BLACK };
@@ -372,11 +398,9 @@ fn button_hovered(k: Colors, kind: Btn) -> button::Style {
             (Btn::Nav(true), Some(Background::Color(c))) => {
                 mix(c, shade, if k.dark { 0.02 } else { 0.015 })
             }
-            (Btn::Primary, Some(Background::Color(c))) => {
-                mix(c, shade, if k.dark { 0.03 } else { 0.02 })
-            }
+            (Btn::Primary, Some(Background::Color(c))) => solid_hover(k.dark, accent(), c),
+            (Btn::Destructive, Some(Background::Color(c))) => mix(c, Color::BLACK, RED_HOVER),
             (Btn::AddRow, _) => alpha(shade, 0.03),
-            (Btn::Plain, _) => Color::TRANSPARENT,
             (_, Some(Background::Color(c))) => mix(c, shade, if k.dark { 0.05 } else { 0.03 }),
             _ => Color::TRANSPARENT,
         }
@@ -385,7 +409,15 @@ fn button_hovered(k: Colors, kind: Btn) -> button::Style {
     if matches!(kind, Btn::Plain | Btn::Nav(false)) {
         a.text_color = k.text;
     }
+    solid_edge(&mut a, kind);
     a
+}
+
+/// A solid button's edge is its own colour, or it would show as a ring.
+fn solid_edge(a: &mut button::Style, kind: Btn) {
+    if let (Btn::Primary | Btn::Destructive, Some(Background::Color(c))) = (kind, a.background) {
+        a.border.color = c;
+    }
 }
 
 /// A button style for `kind`, in every state.
@@ -413,11 +445,23 @@ fn button_in(k: Colors, kind: Btn, status: button::Status) -> button::Style {
     match status {
         button::Status::Active => button_active(k, kind),
         button::Status::Hovered => button_hovered(k, kind),
+        // Only words or an icon: there's nothing behind them to press in.
+        button::Status::Pressed if matches!(kind, Btn::Plain) => button_hovered(k, kind),
         button::Status::Pressed => {
             let mut a = button_hovered(k, kind);
             if let Some(Background::Color(c)) = a.background {
                 a.background = Some(mix(c, Color::BLACK, 0.1).into());
             }
+            solid_edge(&mut a, kind);
+            a
+        }
+        // A solid one goes a quiet grey, the same for every colour, and its
+        // words can still be read.
+        button::Status::Disabled if matches!(kind, Btn::Primary | Btn::Destructive) => {
+            let mut a = button_active(k, kind);
+            a.background = Some(k.separator.into());
+            a.text_color = k.secondary;
+            a.border.color = Color::TRANSPARENT;
             a
         }
         button::Status::Disabled => {
@@ -426,6 +470,8 @@ fn button_in(k: Colors, kind: Btn, status: button::Status) -> button::Style {
             if let Some(Background::Color(c)) = a.background {
                 a.background = Some(alpha(c, 0.5).into());
             }
+            // The edge goes with the rest, or it stays as a bright ring.
+            a.border.color = alpha(a.border.color, 0.5);
             a
         }
     }
@@ -471,6 +517,44 @@ pub fn link_ink(k: Colors) -> Color {
         k.text
     } else {
         k.accent
+    }
+}
+
+/// Only words, to press: in the accent, or `quiet`.
+pub fn link_paint(
+    k: Colors,
+    quiet: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style + Copy {
+    let ink = if quiet { k.secondary } else { link_ink(k) };
+    move |_, status| button::Style {
+        text_color: match status {
+            button::Status::Active => ink,
+            button::Status::Disabled => alpha(ink, 0.4),
+            _ if quiet => k.text,
+            _ => alpha(ink, 0.75),
+        },
+        ..Default::default()
+    }
+}
+
+/// Only an icon, to press: a soft round spot comes up behind it.
+pub fn icon_paint(k: Colors) -> impl Fn(&Theme, button::Status) -> button::Style + Copy {
+    move |_, status| {
+        let (ink, spot) = match status {
+            button::Status::Active => (k.secondary, 0.),
+            button::Status::Hovered => (k.text, 0.1),
+            button::Status::Pressed => (k.text, 0.16),
+            button::Status::Disabled => (alpha(k.secondary, 0.4), 0.),
+        };
+        button::Style {
+            background: (spot > 0.).then(|| alpha(k.text, spot).into()),
+            text_color: ink,
+            border: Border {
+                radius: 999.into(),
+                ..Border::default()
+            },
+            ..Default::default()
+        }
     }
 }
 
@@ -545,5 +629,131 @@ pub fn bar_paint(track: Color, bar: Color) -> impl Fn(&Theme) -> progress_bar::S
             radius: 2.into(),
             ..Border::default()
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use button::Status::{Active, Disabled, Hovered, Pressed};
+
+    const SOLID: [Btn; 2] = [Btn::Primary, Btn::Destructive];
+
+    fn both(check: impl Fn(Colors)) {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            check(Colors::new(mode));
+        }
+    }
+
+    #[test]
+    fn buttons_are_round_and_flat() {
+        both(|k| {
+            for kind in [Btn::Push, Btn::Primary, Btn::Destructive] {
+                for status in [Active, Hovered, Pressed, Disabled] {
+                    let look = button_in(k, kind, status);
+                    assert_eq!(look.border.radius, 999.into());
+                    assert_eq!(look.shadow, iced::Shadow::default());
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn one_that_cannot_be_pressed_fades_whole() {
+        both(|k| {
+            for kind in [Btn::Push, Btn::AddRow] {
+                let (on, off) = (button_in(k, kind, Active), button_in(k, kind, Disabled));
+                assert!(off.text_color.a < on.text_color.a);
+                assert!(off.border.color.a < on.border.color.a, "its edge too");
+            }
+        });
+    }
+
+    /// How well two colours read on each other, from 1 to 21 (WCAG).
+    fn contrast(a: Color, b: Color) -> f32 {
+        let light = |c: Color| c.relative_luminance() + 0.05;
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+
+    fn back(look: button::Style) -> Color {
+        match look.background {
+            Some(Background::Color(c)) => c,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_solid_one_that_cannot_be_pressed_is_grey_and_readable() {
+        both(|k| {
+            let [main, red] = SOLID.map(|kind| button_in(k, kind, Disabled));
+            assert_eq!(main, red, "the same whatever its colour");
+            assert_eq!(main.border.color.a, 0., "no ring round it");
+            assert!(contrast(back(main), main.text_color) >= 4.5);
+        });
+    }
+
+    #[test]
+    fn white_reads_on_red_and_on_what_is_pointed_at() {
+        both(|k| {
+            for status in [Active, Hovered, Pressed] {
+                let red = button_in(k, Btn::Destructive, status);
+                assert!(contrast(back(red), red.text_color) >= 4.5, "{status:?}");
+            }
+            for accent in sauron::config::Accent::ALL {
+                let (dark, light) = accent_colors(accent);
+                let rest = rgb(if k.dark { dark } else { light });
+                let hover = solid_hover(k.dark, accent, rest);
+                let read = contrast(hover, Color::WHITE);
+                assert!(read >= 4.45, "{accent:?}: {read}");
+                assert!(contrast(hover, rest) >= 1.15, "{accent:?}: can be seen");
+            }
+        });
+    }
+
+    #[test]
+    fn a_solid_button_never_has_a_ring() {
+        both(|k| {
+            for kind in SOLID {
+                for status in [Active, Hovered, Pressed] {
+                    let look = button_in(k, kind, status);
+                    assert_eq!(look.border.color, back(look));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn words_and_icons_answer_the_pointer() {
+        both(|k| {
+            let theme = Theme::Dark;
+            for quiet in [false, true] {
+                let link = |status| link_paint(k, quiet)(&theme, status);
+                assert_ne!(link(Active).text_color, link(Hovered).text_color);
+                assert_eq!(link(Hovered), link(Pressed), "it doesn't blink");
+                assert!(link(Disabled).text_color.a < link(Active).text_color.a);
+                assert!(link(Pressed).background.is_none());
+            }
+            let icon = |status| icon_paint(k)(&theme, status);
+            assert!(icon(Active).background.is_none());
+            assert!(icon(Hovered).background.is_some());
+            assert_ne!(icon(Hovered).background, icon(Pressed).background);
+        });
+    }
+
+    #[test]
+    fn what_fades_with_its_popup_fades_whole() {
+        both(|k| {
+            let gone = k.faded(0.);
+            let look = link_paint(gone, false)(&Theme::Dark, Hovered);
+            assert_eq!(look.text_color.a, 0.);
+            for status in [Hovered, Pressed] {
+                let look = icon_paint(gone)(&Theme::Dark, status);
+                let Some(Background::Color(spot)) = look.background else {
+                    panic!("{look:?}")
+                };
+                assert_eq!((look.text_color.a, spot.a), (0., 0.));
+            }
+        });
     }
 }

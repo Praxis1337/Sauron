@@ -175,7 +175,7 @@ impl MediaCtl {
             ..Pressed::default()
         };
         match hit {
-            Some(MediaHit::Toggle) => send(Command::Toggle),
+            Some(MediaHit::Toggle) if md.can_toggle => send(Command::Toggle),
             Some(MediaHit::Previous) if md.can_prev => Pressed {
                 song: Some(Side::Back),
                 ..send(Command::Previous)
@@ -803,9 +803,13 @@ mod tests {
         let p = c.card_press(Some(MediaHit::Volume(0.4)), &md, &players, t0);
         assert_eq!(p.send, Some(Command::Volume(f64::from(0.4f32))));
         c.release(None, t0);
-        md.can_prev = false;
-        let p = c.card_press(Some(MediaHit::Previous), &md, &players, t0);
-        assert_eq!(p, Pressed::default(), "greyed: nothing");
+        let p = c.card_press(Some(MediaHit::Toggle), &md, &players, t0);
+        assert_eq!(p.send, Some(Command::Toggle));
+        (md.can_prev, md.can_toggle) = (false, false);
+        for hit in [MediaHit::Previous, MediaHit::Toggle] {
+            let p = c.card_press(Some(hit), &md, &players, t0);
+            assert_eq!(p, Pressed::default(), "{hit:?} greyed: nothing");
+        }
         // Music on the Now zone only when nothing timed is there.
         let mut frame = Frame::default();
         assert!(now_is_music(&frame, true) && !now_is_music(&frame, false));

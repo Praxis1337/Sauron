@@ -5,8 +5,8 @@
 use super::super::El;
 use super::{
     demo::{Idea, IdeaGlyph},
-    intro_ghost, intro_primary, line, rgba, Pen, INTRO_ACCENT, INTRO_INK, INTRO_KICK, INTRO_PEACH,
-    INTRO_SUB, INTRO_TEXT,
+    intro_ghost, intro_primary, line, pointed, rgba, Pen, INTRO_ACCENT, INTRO_INK, INTRO_KICK,
+    INTRO_PEACH, INTRO_SUB, INTRO_TEXT,
 };
 use crate::{
     app::{Msg, DISCORD_INVITE},
@@ -408,54 +408,60 @@ pub(super) fn notice_step(pen: Pen, agreed: bool) -> El<'static> {
         .spacing(10)
         .align_y(Alignment::Center),
     )
-    .padding(pad(4., 0., 0., 0.))
+    .padding([5, 8])
     .on_press_maybe(can.then_some(Msg::WelcomeAgree))
-    .style(|_: &Theme, _| button::Style::default());
-    let notice = container(
-        column![
-            row![
-                icon(Icon::AlertTriangle, 16).color(pen.colour((0xe3, 0xb4, 0x7a), c)),
-                text("Before you start")
-                    .size(13)
-                    .font(ui_font(Weight::Semibold))
-                    .color(pen.colour(INTRO_PEACH, c)),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            text(
-                "Sauron is an application with tools the community requested. Some of those tools need to be used carefully. For example, the Vault encrypts the data you choose using gocryptfs: if you lose your password, we won't be able to help you. So you are using the application on your own responsibility. If you have questions, you can ask the team or check the source code."
-            )
-            .size(14)
-            .line_height(1.5)
-            .font(ui_font(Weight::Medium))
-            .color(pen.colour((0xd6, 0xcc, 0xbe), c)),
-            tick,
-        ]
-        .spacing(10),
-    )
-    .padding([16, 18])
-    .max_width(620)
-    // The island's glass, as popups have.
-    .style(move |_: &Theme| container::Style {
-        background: Some(Color::from_rgba8(31, 27, 25, 0.62 * c * pen.alpha).into()),
-        border: iced::Border {
-            color: Color::from_rgba(1., 1., 1., 0.13 * c * pen.alpha),
-            width: 1.,
-            radius: 16.into(),
-        },
+    .style(move |_: &Theme, status| button::Style {
+        background: pointed(status)
+            .then(|| Color::from_rgba(1., 1., 1., 0.06 * c * pen.alpha).into()),
+        border: iced::border::rounded(10),
         ..Default::default()
     });
+    // The tick's row has its own room at the sides, for its light: the words
+    // over it start where its box does.
+    let says = column![
+        row![
+            icon(Icon::AlertTriangle, 16).color(pen.colour((0xe3, 0xb4, 0x7a), c)),
+            text("Before you start")
+                .size(13)
+                .font(ui_font(Weight::Semibold))
+                .color(pen.colour(INTRO_PEACH, c)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+        text(
+            "Sauron is an application with tools the community requested. Some of those tools need to be used carefully. For example, the Vault encrypts the data you choose using gocryptfs: if you lose your password, we won't be able to help you. So you are using the application on your own responsibility. If you have questions, you can ask the team or check the source code."
+        )
+        .size(14)
+        .line_height(1.5)
+        .font(ui_font(Weight::Medium))
+        .color(pen.colour((0xd6, 0xcc, 0xbe), c)),
+    ]
+    .spacing(10)
+    .padding([0, 8]);
+    let notice = container(column![says, tick].spacing(10))
+        .padding(pad(16., 10., 10., 10.))
+        .max_width(620)
+        // The island's glass, as popups have.
+        .style(move |_: &Theme| container::Style {
+            background: Some(Color::from_rgba8(31, 27, 25, 0.62 * c * pen.alpha).into()),
+            border: iced::Border {
+                color: Color::from_rgba(1., 1., 1., 0.13 * c * pen.alpha),
+                width: 1.,
+                radius: 16.into(),
+            },
+            ..Default::default()
+        });
     let buttons = row![
+        intro_ghost(
+            "Request a feature",
+            c * pen.alpha,
+            can.then_some(Msg::OpenUrl(DISCORD_INVITE)),
+        ),
         intro_primary(
             "Get started",
             false,
             c * pen.alpha * if agreed { 1. } else { 0.4 },
             (can && agreed).then_some(Msg::WelcomeDone)
-        ),
-        intro_ghost(
-            "Request a feature",
-            c * pen.alpha,
-            can.then_some(Msg::OpenUrl(DISCORD_INVITE)),
         ),
     ]
     .spacing(12);

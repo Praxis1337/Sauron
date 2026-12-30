@@ -21,7 +21,7 @@ use crate::{
         signs::{self, Light, Sign},
     },
     glass_card::{self, pill, soft, At, Band, Card as _, Event, Room, Stage, BUTTON_H},
-    theme::{alpha, boxed, pad, serif_font, ui_font},
+    theme::{alpha, boxed, link_paint, pad, serif_font, ui_font},
 };
 use iced::{
     alignment,
@@ -366,19 +366,21 @@ impl Popup {
 
     /// Only words, to press.
     fn link<'a>(&self, name: &'a str, msg: Msg) -> Element<'a, Msg> {
-        let k = self.stage.colors();
+        let paint = link_paint(self.stage.colors(), false);
         button(
             container(text(name).size(13).font(ui_font(Weight::Semibold))).center_y(Length::Fill),
         )
         .height(Length::Fill)
         .padding(0)
         .on_press(msg)
-        .style(move |_: &Theme, status| button::Style {
-            text_color: match status {
-                button::Status::Hovered => alpha(k.accent, 0.8),
-                _ => k.accent,
-            },
-            ..Default::default()
+        // It can always be pressed. In the picture of a moving card a button
+        // doesn't know that yet, and would fade for as long as it moves.
+        .style(move |theme: &Theme, status| {
+            let status = match status {
+                button::Status::Disabled => button::Status::Active,
+                known => known,
+            };
+            paint(theme, status)
         })
         .into()
     }
@@ -932,6 +934,17 @@ mod tests {
             as_tall_as_said(&p);
             assert!(p.height() <= TALLEST);
             words_end_as_they_stand(p);
+        }
+    }
+
+    #[test]
+    fn ok_is_the_last_button() {
+        use crate::glass_card::tests::main_button_is_last;
+        for detail in ["", "Zen is using it.\nRun by\tyou"] {
+            let mut p = popup(detail);
+            main_button_is_last(&p);
+            let _ = p.update(Msg::Came(item(1, "Another", detail)));
+            main_button_is_last(&p);
         }
     }
 

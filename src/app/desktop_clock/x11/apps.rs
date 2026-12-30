@@ -346,20 +346,6 @@ pub(super) fn started(found: &mpsc::Receiver<bool>, since: Instant, now: Instant
     }
 }
 
-/// Run what a notification's button `button` runs in its GTK app, on a
-/// thread of its own (see [`open_notice`]).
-pub(super) fn press_button(n: &Notice, button: usize, click: u32) {
-    let Some((app, act)) = notify::gtk_action(n, Some(button)) else {
-        return;
-    };
-    let _ = std::thread::Builder::new()
-        .name("notification-action".into())
-        .spawn(move || {
-            let (_, time) = click_time(click);
-            notify::run_gtk(&app, &act, time);
-        });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

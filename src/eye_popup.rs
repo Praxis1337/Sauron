@@ -17,6 +17,7 @@
 
 use crate::{
     glass_card::{self, glass::rounded, pill, soft, At, Band, Card, Event, Room, Stage, BUTTON_H},
+    popup::TURNS,
     theme::{alpha, pad, serif_font, ui_font, Colors},
 };
 use iced::{
@@ -362,8 +363,8 @@ struct Break {
     colours: Handle,
     /// It can be put off.
     can_wait: bool,
-    /// "Later" was pressed: how much later?
-    later: bool,
+    /// When "Later" was pressed: how much later?
+    later: Option<Instant>,
 }
 
 impl Break {
@@ -373,7 +374,7 @@ impl Break {
             time: Countdown::new(BREAK_DURATION_SECS),
             colours: Handle::from_rgba(1, 1, vec![0; 4]),
             can_wait,
-            later: false,
+            later: None,
         };
         it.draw(1.);
         it
@@ -460,8 +461,11 @@ impl Card for Break {
                 }
                 self.draw(self.stage.scale());
             }
+            // The other half of a double-click on Later isn't an answer: the
+            // buttons that took its place are under it.
+            Msg::Finish(_) if self.later.is_some_and(|at| at.elapsed() < TURNS) => {}
             Msg::Finish(code) => return finish(self, code),
-            Msg::Later => self.go(|it| it.later = true),
+            Msg::Later => self.go(|it| it.later = Some(Instant::now())),
             Msg::Drag => self.stage.drag(),
         }
         Task::none()
@@ -485,7 +489,7 @@ impl Card for Break {
             .color(k.text)
             .wrapping(text::Wrapping::None);
         let line = text("About 6 m, and blink gently.").size(13).color(soft(k));
-        let buttons = if self.later {
+        let buttons = if self.later.is_some() {
             row![
                 pill(k, "10 min", Msg::Finish(CODE_POSTPONE_10), false, 16.),
                 pill(k, "30 min", Msg::Finish(CODE_POSTPONE_30), false, 16.),
@@ -655,7 +659,7 @@ fn colours(wash: Wash, scale: f32) -> Option<Handle> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::glass_card::tests::{as_tall_as_said, words_end_as_they_stand};
+    use crate::glass_card::tests::{as_tall_as_said, main_button_is_last, words_end_as_they_stand};
 
     #[test]
     fn the_break_and_its_note_are_as_tall_as_they_say() {
@@ -664,10 +668,33 @@ mod tests {
         let mut it = Break::new(false, true, true, unbounded().0);
         as_tall_as_said(&it);
         let _ = it.update(Msg::Later);
-        assert!(it.later);
+        assert!(it.later.is_some());
         as_tall_as_said(&it);
         words_end_as_they_stand(it);
         words_end_as_they_stand(Note::new(true, true, unbounded().0));
+    }
+
+    #[test]
+    fn the_solid_button_is_last() {
+        for dark in [true, false] {
+            main_button_is_last(&Note::new(dark, true, unbounded().0));
+            for can_wait in [true, false] {
+                main_button_is_last(&Break::new(dark, true, can_wait, unbounded().0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_double_click_on_later_doesn_t_choose_how_much() {
+        let mut it = Break::new(true, true, true, unbounded().0);
+        let _ = it.update(Msg::Later);
+        // "10 min" is now where Later was.
+        let _ = it.update(Msg::Finish(CODE_POSTPONE_10));
+        assert!(it.later.is_some() && !it.stage.leaving());
+        // Pressed once it could be read, it's an answer.
+        it.later = Instant::now().checked_sub(TURNS);
+        let _ = it.update(Msg::Finish(CODE_POSTPONE_10));
+        assert!(it.stage.leaving());
     }
 
     #[test]

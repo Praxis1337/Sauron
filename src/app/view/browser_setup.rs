@@ -89,17 +89,6 @@ impl App {
             .into()
         };
         let idle = !self.busy;
-        let back = btn(k, Btn::Push, None, "Back", idle.then_some(Msg::GuideBack));
-        let cancel = btn(k, Btn::Push, None, "Cancel", idle.then_some(Msg::Close));
-        let next = |label: &'static str, ready: bool| {
-            btn(
-                k,
-                Btn::Primary,
-                None,
-                label,
-                (ready && idle).then_some(Msg::GuideNext),
-            )
-        };
         let mut body = Column::new()
             .spacing(12)
             .push(
@@ -125,8 +114,7 @@ impl App {
                     .push(strong("How encrypted folders work", 14, k.text))
                     .push(fact(Icon::Lock, "Locked", "Locked files are scrambled. Nobody can read them without you: not other students, not from a copy of your home folder or the school's backups.".into()))
                     .push(fact(Icon::LockOpen, "Unlocked", "Use your password, phone or face, and your files are back in their usual place, for as long as you need them.".into()))
-                    .push(fact(Icon::Key, "Your password", "Sauron remembers it for 3 minutes after you unlock, then forgets it. Phone and face unlock keep a copy on this computer. Without them, forget it and your files can't be recovered.".into()))
-                    .push(row![fill_w(), cancel, next("Next", true)].spacing(8));
+                    .push(fact(Icon::Key, "Your password", "Sauron remembers it for 3 minutes after you unlock, then forgets it. Phone and face unlock keep a copy on this computer. Without them, forget it and your files can't be recovered.".into()));
             }
             Guide::Browsers => {
                 body = body
@@ -134,8 +122,7 @@ impl App {
                     .push(strong("Why protect your browser", 14, k.text))
                     .push(fact(Icon::Key, "What's inside", "Your saved passwords, logged-in sessions (cookies), history and autofill all live in the browser's profile folder. Whoever copies it can be you on every site.".into()))
                     .push(fact(Icon::World, "Using it", "Open the browser as usual. If its profile is locked, Sauron asks for your password, phone or face first, then opens it. When you close the browser, its profile locks again and its cache is cleared.".into()))
-                    .push(fact(Icon::Trash, "Caches stay out", "Cached pages are left out of the encrypted copy (the browser rebuilds them), which keeps it small and fast, and they're deleted every time it locks.".into()))
-                    .push(row![fill_w(), back, next("Next", true)].spacing(8));
+                    .push(fact(Icon::Trash, "Caches stay out", "Cached pages are left out of the encrypted copy (the browser rebuilds them), which keeps it small and fast, and they're deleted every time it locks.".into()));
             }
             Guide::Choose => {
                 // Locked folders don't stop browsers being added beside
@@ -237,14 +224,7 @@ impl App {
                                 ]
                                 .spacing(2)
                                 .width(Length::Fill),
-                                btn(
-                                    k,
-                                    Btn::Plain,
-                                    Some(Icon::X),
-                                    "",
-                                    idle.then_some(Msg::GuideDropFolder(i))
-                                )
-                                .padding([2, 4]),
+                                icon_btn(k, Icon::X, 12, idle.then_some(Msg::GuideDropFolder(i))),
                             ]
                             .spacing(10)
                             .align_y(Alignment::Center),
@@ -253,7 +233,7 @@ impl App {
                         .into(),
                     );
                 }
-                let mut typed = field(k, "~/Private", &self.dir);
+                let mut typed = field(k, "~/Private", &self.dir).padding([7, 9]);
                 if idle && !locked {
                     typed = typed.on_input(Msg::Path).on_submit(Msg::GuideAddTyped);
                 }
@@ -307,10 +287,7 @@ impl App {
                 if !self.error.is_empty() {
                     body = body.push(label(&self.error, 12, k.danger));
                 }
-                let any = !self.guide_picked.is_empty() || !self.guide_folders.is_empty();
-                body = body
-                    .push(group(k, list))
-                    .push(row![fill_w(), back, next("Next", any && !locked)].spacing(8));
+                body = body.push(group(k, list));
             }
             Guide::Check => {
                 let names = self.guide_names().join(" and ");
@@ -324,38 +301,33 @@ impl App {
                             .map(|b| b.name)
                     })
                     .collect();
-                let (glyph, heading, text, ok) = match &self.guide_plan {
+                let (glyph, heading, text) = match &self.guide_plan {
                     None => (
                         Icon::Refresh,
                         "Checking the space…",
                         format!("Measuring {names} and the free space at home and on this computer's local disk."),
-                        false,
                     ),
                     Some(Ok(vault::SpacePlan::BackupAfter)) => (
                         Icon::Download,
                         "There's room for everything",
                         format!("{names} will be encrypted in your home folder. The unencrypted original then moves to this computer's local disk as a backup, in {disk}. That backup is only on this computer, the school may clear it, and administrators can read it: upload it somewhere safe, then delete it. Sauron reminds you until you do."),
-                        true,
                     ),
                     Some(Ok(vault::SpacePlan::MoveFirst)) => (
                         Icon::Download,
                         "Your home folder is short of space",
                         format!("{names}'s data first moves to this computer's local disk ({disk}), then is encrypted from there into your home folder. The copy on the local disk stays as your backup: upload it somewhere safe, then delete it."),
-                        true,
                     ),
                     Some(Ok(vault::SpacePlan::NoBackup)) => (
                         Icon::AlertTriangle,
                         "No backup",
                         "The originals will be deleted once the encrypted copy is checked.".into(),
-                        true,
                     ),
                     Some(Err(e)) if e == vault::NO_BACKUP => (
                         Icon::AlertTriangle,
                         "No room for a backup",
                         e.to_string(),
-                        true,
                     ),
-                    Some(Err(e)) => (Icon::AlertTriangle, "Can't go on", e.clone(), false),
+                    Some(Err(e)) => (Icon::AlertTriangle, "Can't go on", e.clone()),
                 };
                 body = body.push(fact(glyph, heading, text));
                 if matches!(&self.guide_plan, Some(Err(e)) if e == vault::NO_BACKUP) {
@@ -381,13 +353,14 @@ impl App {
                             Btn::Push,
                             Some(Icon::X),
                             "Close it for me",
-                            Some(Msg::GuideCloseBrowsers),
+                            // Once is enough while they close.
+                            (idle && !self.error.starts_with("Closing"))
+                                .then_some(Msg::GuideCloseBrowsers),
                         ));
                 }
                 if !self.error.is_empty() {
                     body = body.push(label(&self.error, 12, k.danger));
                 }
-                body = body.push(row![fill_w(), back, next("Next", ok)].spacing(8));
             }
             Guide::Password => {
                 let first_time = !self.has_encrypted_folders();
@@ -403,7 +376,6 @@ impl App {
                 if !self.error.is_empty() {
                     body = body.push(label(&self.error, 12, k.danger));
                 }
-                body = body.push(row![fill_w(), back, next("Protect", true)].spacing(8));
             }
             Guide::Working => {
                 body = body
@@ -440,15 +412,44 @@ impl App {
                     };
                     body = body.push(fact(Icon::AlertCircle, name, note.clone()));
                 }
-                body = body.push(
-                    row![
-                        fill_w(),
-                        btn(k, Btn::Primary, None, "Done", Some(Msg::Close))
-                    ]
-                    .spacing(8),
-                );
             }
         }
         body.into()
+    }
+
+    /// The setup's buttons, kept in view under it. None while it works.
+    pub(super) fn browser_setup_foot(&self, k: Colors, step: Guide) -> Option<El<'_>> {
+        let idle = !self.busy;
+        let (back, name, ready) = match step {
+            Guide::Vault => (("Cancel", Msg::Close), "Next", true),
+            Guide::Choose => {
+                let any = !self.guide_picked.is_empty() || !self.guide_folders.is_empty();
+                (("Back", Msg::GuideBack), "Next", any && !self.legacy_vault)
+            }
+            Guide::Check => {
+                let ok = match &self.guide_plan {
+                    Some(Err(e)) => e == vault::NO_BACKUP,
+                    plan => plan.is_some(),
+                };
+                (("Back", Msg::GuideBack), "Next", ok)
+            }
+            Guide::Browsers => (("Back", Msg::GuideBack), "Next", true),
+            Guide::Password => (("Back", Msg::GuideBack), "Protect", true),
+            Guide::Working => return None,
+            Guide::Done => {
+                let done = btn(k, Btn::Primary, None, "Done", Some(Msg::Close));
+                return Some(row![fill_w(), done].into());
+            }
+        };
+        let next = (ready && idle).then_some(Msg::GuideNext);
+        Some(
+            row![
+                fill_w(),
+                btn(k, Btn::Push, None, back.0, idle.then_some(back.1)),
+                btn(k, Btn::Primary, None, name, next),
+            ]
+            .spacing(8)
+            .into(),
+        )
     }
 }

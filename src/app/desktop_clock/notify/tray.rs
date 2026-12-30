@@ -422,31 +422,6 @@ impl Tray {
         self.version += 1;
     }
 
-    /// Every notification from `app` gone; with no app (the island's one
-    /// group), all of them.
-    pub fn dismiss_app(&mut self, app: &str) {
-        let before = self.list.len();
-        let mut i = 0;
-        let limit = self.unseen;
-        let mut unseen = limit;
-        self.list.retain(|n| {
-            // The one group with no app holds them all.
-            let keep = !app.is_empty() && n.app != app;
-            if !keep && i < limit {
-                unseen -= 1;
-            }
-            i += 1;
-            keep
-        });
-        self.unseen = unseen;
-        self.open.retain(|a| a != app);
-        let keys: Vec<u64> = self.list.iter().map(|n| n.key).collect();
-        self.full.retain(|k| keys.contains(k));
-        if self.list.len() != before {
-            self.version += 1;
-        }
-    }
-
     pub fn clear(&mut self) {
         self.list.clear();
         self.seen();
@@ -585,8 +560,6 @@ mod tests {
         assert_eq!(t.unseen, 2);
         t.seen();
         assert_eq!(t.unseen, 0);
-        t.dismiss_app("Mail");
-        assert!(t.list.is_empty());
         t.add(Notice::example("Mail", "Three", ""), now, true);
         t.clear();
         assert!(t.list.is_empty());
@@ -823,15 +796,7 @@ mod tests {
         t.toggle_full(key);
         assert_eq!(t.full, [key]);
         assert_eq!(t.unseen, 4);
-        t.dismiss_app("Mail");
-        assert_eq!(t.list.len(), 2);
-        assert_eq!(t.unseen, 2, "its unseen ones go with it");
-        assert!(
-            !t.is_open("Mail") && t.full.is_empty(),
-            "nor is anything of it kept"
-        );
-        // The one group's Clear: all of them go.
-        t.dismiss_app("");
+        t.clear();
         assert!(t.list.is_empty() && t.unseen == 0);
     }
 

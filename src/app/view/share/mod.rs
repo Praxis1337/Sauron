@@ -6,16 +6,15 @@ mod transfers;
 
 use super::{widgets::*, El};
 use crate::{
-    app::{App, Msg},
+    app::{update::share::ShareState, App, Msg},
     icons::{icon, Icon},
     layers::clean_canvas,
-    theme::{alpha, boxed, button_paint, entry_paint, fill, pad, rail, slim, Btn, Colors},
+    theme::{alpha, boxed, entry_paint, fill, pad, rail, slim, Btn, Colors},
 };
 use iced::{
     alignment,
     widget::{
-        button, canvas, column, container, row, scrollable, text_editor, text_input, Column, Row,
-        Stack,
+        canvas, column, container, row, scrollable, text_editor, text_input, Column, Row, Stack,
     },
     Alignment, Color, Length, Point, Rectangle, Renderer, Theme,
 };
@@ -95,7 +94,43 @@ fn snippet_paint(k: Colors) -> impl Fn(&Theme, text_editor::Status) -> text_edit
     }
 }
 
+/// The next thing to do on the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    /// Answer this offer.
+    Accept(u64),
+    /// Send to the post whose code is asked for.
+    SendWithCode,
+    /// Send to the posts picked.
+    SendToPicked,
+    /// Choose what to send.
+    Choose,
+}
+
+/// What comes next, and so the page's only solid button. None when it could
+/// be any of several: something to send, but no post picked yet.
+fn next(share: &ShareState) -> Option<Next> {
+    if let Some(offer) = share.pending_offer() {
+        Some(Next::Accept(offer.id))
+    } else if share.pin_target.is_some() {
+        Some(Next::SendWithCode)
+    } else if share.has_ready_payload() {
+        (!share.selected_peers.is_empty()).then_some(Next::SendToPicked)
+    } else {
+        (!share.text_mode).then_some(Next::Choose)
+    }
+}
+
 impl App {
+    /// The look of the button that does `what`: solid when that's next.
+    fn share_btn(&self, what: Next) -> Btn {
+        if next(&self.share) == Some(what) {
+            Btn::Primary
+        } else {
+            Btn::Push
+        }
+    }
+
     /// Share on the cluster: dashed drop zone above two equal-height cards
     /// (`POSTS NEARBY` and `TRANSFERS`).
     pub(in crate::app::view) fn share(&self, k: Colors) -> El<'_> {
@@ -267,10 +302,11 @@ impl App {
         let mut inner = Column::new().spacing(12);
 
         if self.share.text_mode {
-            let back_link = button(label("Back to files & folders", 12, k.accent))
-                .padding(0)
-                .on_press(Msg::ShareToggleTextMode(false))
-                .style(button_paint(k, Btn::Plain));
+            let back_link = link(
+                k,
+                "Back to files & folders",
+                Some(Msg::ShareToggleTextMode(false)),
+            );
             let char_stat = if self.share.text_input.is_empty() {
                 "Encrypted end to end · no file saved on disk".to_string()
             } else {
@@ -314,22 +350,23 @@ impl App {
                     None,
                     "Clear",
                     (!self.share.text_input.is_empty()).then_some(Msg::ShareClearStaged),
-                )
-                .padding([8, 14]),
+                ),
             ]
             .spacing(8)
             .align_y(Alignment::Center);
 
             inner = inner.push(top).push(input_row);
         } else {
-            let folder_link = button(label("choose a folder…", 12, k.accent))
-                .padding(0)
-                .on_press_maybe((!self.share.choosing).then_some(Msg::ShareChooseFolder))
-                .style(button_paint(k, Btn::Plain));
-            let text_link = button(label("send a text snippet…", 12, k.accent))
-                .padding(0)
-                .on_press(Msg::ShareToggleTextMode(true))
-                .style(button_paint(k, Btn::Plain));
+            let folder_link = link(
+                k,
+                "choose a folder…",
+                (!self.share.choosing).then_some(Msg::ShareChooseFolder),
+            );
+            let text_link = link(
+                k,
+                "send a text snippet…",
+                Some(Msg::ShareToggleTextMode(true)),
+            );
 
             let sub_links = row![
                 label("or", 12, k.tertiary),
@@ -337,7 +374,7 @@ impl App {
                 label("·", 12, k.tertiary),
                 text_link,
             ]
-            .spacing(5)
+            .spacing(1)
             .align_y(Alignment::Center);
 
             let copy = column![
@@ -362,12 +399,11 @@ impl App {
 
             let choose_files = btn(
                 k,
-                Btn::Primary,
+                self.share_btn(Next::Choose),
                 None,
-                "Choose files...",
+                "Choose files…",
                 (!self.share.choosing).then_some(Msg::ShareChooseFiles),
-            )
-            .padding([10, 20]);
+            );
 
             let top_row: El = if self.content_width() < 620. {
                 column![
@@ -405,23 +441,15 @@ impl App {
                     if let Some(sz) = item.size {
                         chip_row = chip_row.push(label(format_bytes(sz), 11, k.secondary));
                     }
-                    chip_row = chip_row.push(
-                        button(icon(Icon::X, 11).color(k.secondary))
-                            .padding([2, 4])
-                            .on_press(Msg::ShareRemoveStaged(idx))
-                            .style(button_paint(k, Btn::Plain)),
+                    chip_row =
+                        chip_row.push(icon_btn(k, Icon::X, 11, Some(Msg::ShareRemoveStaged(idx))));
+                    chips = chips.push(
+                        container(chip_row)
+                            .padding(pad(1., 3., 1., 10.))
+                            .style(boxed(k.group, k.separator, 1., 999.)),
                     );
-                    chips = chips.push(container(chip_row).padding([5, 10]).style(boxed(
-                        k.group,
-                        k.separator,
-                        1.,
-                        999.,
-                    )));
                 }
-                let clear = button(label("Clear", 11, k.accent))
-                    .padding([4, 8])
-                    .on_press(Msg::ShareClearStaged)
-                    .style(button_paint(k, Btn::Plain));
+                let clear = quiet_link(k, "Clear", Some(Msg::ShareClearStaged));
                 inner = inner.push(
                     row![
                         scrollable(chips)
@@ -461,5 +489,59 @@ impl App {
             .style(fill(bg, 16.));
 
         Stack::new().push(body).push(outline).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::update::share::ShareTransfer;
+    use sauron::share::{PeerInfo, TransferDirection, TransferState};
+
+    #[test]
+    fn one_button_at_most_is_solid() {
+        let mut share = ShareState::new(std::path::Path::new("/home/me"), &Default::default());
+        assert_eq!(next(&share), Some(Next::Choose));
+        // Posts picked, but nothing to send them yet.
+        let post = PeerInfo {
+            host: "c1r2p3".into(),
+            user: "someone".into(),
+            ip: std::net::Ipv4Addr::new(10, 11, 2, 3).into(),
+            tcp_port: 4242,
+            relation: "cluster 1".into(),
+            receiving: true,
+        };
+        share.selected_peers.insert(post.ip);
+        assert_eq!(next(&share), Some(Next::Choose));
+
+        share.text_mode = true;
+        assert_eq!(next(&share), None, "there are no files to choose");
+        share.set_text("ls -l".into());
+        assert_eq!(next(&share), Some(Next::SendToPicked));
+        share.selected_peers.clear();
+        assert_eq!(next(&share), None, "any post can be next");
+
+        share.selected_peers.insert(post.ip);
+        share.pin_target = Some(post);
+        assert_eq!(next(&share), Some(Next::SendWithCode));
+
+        // Offers come before it all, one at a time.
+        for id in [2, 4] {
+            share.transfers.push(ShareTransfer {
+                id,
+                direction: TransferDirection::Receive,
+                peer_host: "c1r2p3".into(),
+                name: "notes.txt".into(),
+                is_dir: false,
+                is_text: false,
+                file_count: 1,
+                total_bytes: 10,
+                left_out: Vec::new(),
+                state: TransferState::PendingAccept,
+            });
+        }
+        assert_eq!(next(&share), Some(Next::Accept(2)));
+        share.transfers[0].state = TransferState::Connecting;
+        assert_eq!(next(&share), Some(Next::Accept(4)));
     }
 }

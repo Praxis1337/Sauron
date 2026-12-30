@@ -120,9 +120,8 @@ impl ListMoves {
         }
     }
 
-    /// Clear: these go (every one on the list, or a group's), all at once,
-    /// sliding or at once. Only these: one that comes while they slide off
-    /// stays.
+    /// Clear all: these go, all at once, sliding or at once. Only these: one
+    /// that comes while they slide off stays.
     pub(super) fn go_all(&mut self, tray: &mut Tray, keys: &[u64], now: Instant, motion: bool) {
         for &key in keys {
             self.go(tray, key, now, motion);

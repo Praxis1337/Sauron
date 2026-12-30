@@ -303,10 +303,7 @@ impl App {
                 serif("Sauron", 21., k.text),
                 fill_w(),
                 tooltip(
-                    button(icon(Icon::SidebarCollapse, 15).color(k.tertiary))
-                        .padding([2, 4])
-                        .on_press(Msg::SideIcons(true))
-                        .style(button_paint(k, Btn::Plain)),
+                    icon_btn(k, Icon::SidebarCollapse, 15, Some(Msg::SideIcons(true))),
                     side_tip(k, "Show icons only"),
                     tooltip::Position::Bottom,
                 )
@@ -355,15 +352,8 @@ impl App {
         if compact && self.c.ui.sidebar_icons && self.roomy() {
             footer = footer.push(
                 tooltip(
-                    button(
-                        container(icon(Icon::SidebarExpand, 15).color(k.tertiary))
-                            .width(Length::Fill)
-                            .align_x(alignment::Horizontal::Center),
-                    )
-                    .width(Length::Fill)
-                    .padding([4, 0])
-                    .on_press(Msg::SideIcons(false))
-                    .style(button_paint(k, Btn::Plain)),
+                    icon_btn(k, Icon::SidebarExpand, 15, Some(Msg::SideIcons(false)))
+                        .width(Length::Fill),
                     side_tip(k, "Show names"),
                     tooltip::Position::Right,
                 )

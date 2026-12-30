@@ -1,6 +1,7 @@
 //! `POSTS NEARBY` card: Receive toggle, 6-digit PIN & Vault save-dir strip,
 //! manual discovery probe button, multi-post picker, peer rows, and inline PIN entry.
 
+use super::Next;
 use crate::{
     app::{
         glass,
@@ -8,7 +9,7 @@ use crate::{
         App, Msg,
     },
     icons::{icon, Icon},
-    theme::{alpha, boxed, button_paint, entry_paint, pad, rail, slim, Btn, Colors},
+    theme::{alpha, boxed, button_paint, entry_paint, link_paint, pad, rail, slim, Btn, Colors},
 };
 use iced::{
     alignment,
@@ -24,7 +25,7 @@ impl App {
             switch(
                 k,
                 self.share.receiving,
-                16,
+                18,
                 self.flip("share_receive"),
                 Msg::ShareToggleReceive,
             ),
@@ -36,21 +37,17 @@ impl App {
             .share
             .last_refresh
             .is_some_and(|at| at.elapsed().as_secs_f32() < 1.2);
-        let refresh_btn = button(
-            row![
-                icon(Icon::Refresh, 12).color(if refreshing { k.accent } else { k.secondary }),
-                label(
-                    if refreshing { "Checking…" } else { "Check" },
-                    11,
-                    if refreshing { k.accent } else { k.secondary },
-                ),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center),
+        // A quiet link with its icon, off until it's done looking.
+        let refresh_btn = btn_steady(
+            k,
+            Btn::Plain,
+            Some(Icon::Refresh),
+            if refreshing { "Checking…" } else { "Check" },
+            &["Check", "Checking…"],
+            (!refreshing).then_some(Msg::ShareRefreshPeers),
         )
-        .padding([3, 7])
-        .on_press(Msg::ShareRefreshPeers)
-        .style(button_paint(k, Btn::Plain));
+        .padding([5, 4])
+        .style(link_paint(k, true));
 
         let header = row![
             caption(k, "Posts nearby"),
@@ -75,29 +72,30 @@ impl App {
                 .share
                 .pin_copied_at
                 .is_some_and(|at| at.elapsed().as_secs_f32() < 1.8);
-            let pin_btn = button(
-                container(if copied {
+            let code = |copied: bool| -> El<'_> {
+                if copied {
                     row![
                         icon(Icon::Check, 12).color(k.success),
-                        strong("Copied", 12, k.success),
+                        strong("Copied", 13, k.success),
                     ]
                     .spacing(5)
                     .align_y(Alignment::Center)
+                    .into()
                 } else {
-                    row![mono(format_pin(&self.share.pin), k.text).size(13)]
-                        .align_y(Alignment::Center)
-                })
-                .padding([3, 10])
-                .style(boxed(
-                    k.window,
-                    alpha(if copied { k.success } else { k.accent }, 0.45),
-                    1.,
-                    8.,
-                )),
-            )
-            .padding(0)
-            .on_press(Msg::ShareCopyPin)
-            .style(button_paint(k, Btn::Plain));
+                    mono(format_pin(&self.share.pin), k.text).size(13).into()
+                }
+            };
+            let pin_btn = button(steady(code(copied), [code(!copied)]))
+                .padding([4, 12])
+                .on_press(Msg::ShareCopyPin)
+                .style(button_paint(k, Btn::Push));
+            let change = || {
+                link(
+                    k,
+                    "Change",
+                    (!self.share.choosing).then_some(Msg::ShareChooseSaveDir),
+                )
+            };
 
             let save_row: El = if vault_on && vault_locked {
                 row![
@@ -108,10 +106,7 @@ impl App {
                         k.warning,
                     )
                     .width(Length::Fill),
-                    button(strong("Unlock", 11, k.accent))
-                        .padding([1, 5])
-                        .on_press(Msg::ShareUnlockVault)
-                        .style(button_paint(k, Btn::Plain)),
+                    link(k, "Unlock", (!self.busy).then_some(Msg::ShareUnlockVault)),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center)
@@ -125,10 +120,7 @@ impl App {
                         k.secondary,
                     )
                     .width(Length::Fill),
-                    button(label("Change", 11, k.accent))
-                        .padding([1, 4])
-                        .on_press(Msg::ShareChooseSaveDir)
-                        .style(button_paint(k, Btn::Plain)),
+                    change(),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center)
@@ -141,10 +133,7 @@ impl App {
                         k.secondary,
                     )
                     .width(Length::Fill),
-                    button(label("Change", 11, k.accent))
-                        .padding([1, 4])
-                        .on_press(Msg::ShareChooseSaveDir)
-                        .style(button_paint(k, Btn::Plain)),
+                    change(),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center)
@@ -157,10 +146,7 @@ impl App {
                     label("Receive code", 12, k.secondary),
                     fill_w(),
                     pin_btn,
-                    button(icon(Icon::Refresh, 12).color(k.secondary))
-                        .padding([4, 6])
-                        .on_press(Msg::ShareRotatePin)
-                        .style(button_paint(k, Btn::Plain)),
+                    icon_btn(k, Icon::Refresh, 12, Some(Msg::ShareRotatePin)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -190,31 +176,20 @@ impl App {
                 selected_count,
                 if selected_count == 1 { "" } else { "s" }
             );
+            // The button says how many: there's no room to say it twice.
             let batch_bar = container(
                 row![
-                    strong(
-                        format!(
-                            "{selected_count} post{} selected",
-                            if selected_count == 1 { "" } else { "s" }
-                        ),
-                        12,
-                        k.text,
-                    ),
                     fill_w(),
-                    button(label("Clear", 11, k.secondary))
-                        .padding([4, 6])
-                        .on_press(Msg::ShareClearPeerSelection)
-                        .style(button_paint(k, Btn::Plain)),
+                    quiet_link(k, "Clear", Some(Msg::ShareClearPeerSelection)),
                     btn(
                         k,
-                        Btn::Primary,
+                        self.share_btn(Next::SendToPicked),
                         None,
                         &send_label,
                         self.share
                             .has_ready_payload()
                             .then_some(Msg::ShareSendSelected),
-                    )
-                    .padding([5, 12]),
+                    ),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -271,8 +246,7 @@ impl App {
                 None,
                 "Find",
                 (!self.share.add_host.trim().is_empty()).then_some(Msg::ShareAddHostSubmit),
-            )
-            .padding([6, 12]),
+            ),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -463,21 +437,18 @@ impl App {
                         boxed(k.window, k.control_edge, 1., 4.)
                     }),
                 )
-                .padding([2, 2])
+                .padding(3)
                 .on_press(Msg::ShareTogglePeerSelect(peer.ip))
                 .style(button_paint(k, Btn::Plain));
                 line = line.push(pick_btn);
             }
-            line = line.push(
-                btn(
-                    k,
-                    Btn::Push,
-                    None,
-                    "Send",
-                    Some(Msg::ShareAskSend(peer.clone())),
-                )
-                .padding([6, 16]),
-            );
+            line = line.push(btn(
+                k,
+                Btn::Push,
+                None,
+                "Send",
+                Some(Msg::ShareAskSend(peer.clone())),
+            ));
         }
 
         if !is_pin_open {
@@ -498,11 +469,14 @@ impl App {
                     .padding([6, 10])
                     .style(entry_paint(k))
                     .width(Length::Fixed(116.)),
-                btn(k, Btn::Primary, None, "Send", Some(Msg::ShareConfirmSend)).padding([6, 16]),
-                button(icon(Icon::X, 12).color(k.secondary))
-                    .padding([6, 8])
-                    .on_press(Msg::SharePinCancel)
-                    .style(button_paint(k, Btn::Plain)),
+                quiet_link(k, "Cancel", Some(Msg::SharePinCancel)),
+                btn(
+                    k,
+                    self.share_btn(Next::SendWithCode),
+                    None,
+                    "Send",
+                    Some(Msg::ShareConfirmSend),
+                ),
             ]
             .spacing(8)
             .align_y(Alignment::Center),

@@ -9,12 +9,12 @@ use crate::{
     },
     icons::{icon, Icon},
     layers::clean_canvas,
-    theme::{alpha, boxed, button_paint, mix, pad, Btn, Colors},
+    theme::{alpha, boxed, mix, pad, Colors},
 };
 use iced::{
     alignment,
     widget::{button, canvas, column, container, row, Column, Space, Stack},
-    Alignment, Color, Length, Theme,
+    Alignment, Border, Color, Length, Theme,
 };
 use sauron::{
     home_layout::Widget,
@@ -382,13 +382,14 @@ impl App {
             }
         };
 
-        // The code, as a button that copies it (or plain while customizing).
+        // The code, as a button that copies it. As wide and high while it says
+        // "Copied", so nothing beside or under it moves.
         let copied = self
             .share
             .pin_copied_at
             .is_some_and(|at| at.elapsed().as_secs_f32() < 1.8);
         let pin_text = format_pin(&self.share.pin);
-        let pin_button = |size: f32| -> El<'_> {
+        let pin_button = |size: f32, wide: f32, high: f32| -> El<'_> {
             let pin_color = if copied { k.success } else { k.accent };
             let inner: El<'_> = if copied {
                 row![
@@ -401,21 +402,30 @@ impl App {
             } else {
                 mono(pin_text.clone(), k.accent).size(size).into()
             };
-            let chip = container(inner).padding([3, 9]).style(boxed(
-                alpha(pin_color, if k.dark { 0.16 } else { 0.13 }),
-                alpha(pin_color, if k.dark { 0.40 } else { 0.34 }),
-                1.0,
-                999.0,
-            ));
-            if clickable_pin {
-                button(chip)
-                    .padding(0)
-                    .on_press(Msg::ShareCopyPin)
-                    .style(button_paint(k, Btn::Plain))
-                    .into()
-            } else {
-                chip.into()
-            }
+            button(container(inner).center(Length::Fill))
+                .width(wide)
+                .height(high)
+                .padding(0)
+                .on_press_maybe(clickable_pin.then_some(Msg::ShareCopyPin))
+                .style(move |_: &Theme, status| {
+                    let lit = match status {
+                        button::Status::Hovered => 0.08,
+                        button::Status::Pressed => 0.14,
+                        _ => 0.,
+                    };
+                    button::Style {
+                        background: Some(
+                            alpha(pin_color, if k.dark { 0.16 } else { 0.13 } + lit).into(),
+                        ),
+                        border: Border {
+                            color: alpha(pin_color, if k.dark { 0.40 } else { 0.34 } + lit),
+                            width: 1.,
+                            radius: 999.into(),
+                        },
+                        ..Default::default()
+                    }
+                })
+                .into()
         };
 
         // Nearby posts, receiving ones first.
@@ -456,7 +466,7 @@ impl App {
         // The header every card shares; the code is its control in the
         // small shapes (Tall and Large show it in the body).
         let control = match shape {
-            Shape::Square | Shape::Wide => has_pin.then(|| pin_button(11.)),
+            Shape::Square | Shape::Wide => has_pin.then(|| pin_button(11., 68., 24.)),
             Shape::Tall | Shape::Large => None,
         };
         let head = card_head(
@@ -477,9 +487,12 @@ impl App {
             // Tall: the code in large type and who's nearby.
             Shape::Tall => {
                 let code: El<'_> = if has_pin {
-                    column![label("Your code", 11, k.tertiary), pin_button(18.)]
-                        .spacing(4)
-                        .into()
+                    column![
+                        label("Your code", 11, k.tertiary),
+                        pin_button(18., 100., 30.)
+                    ]
+                    .spacing(4)
+                    .into()
                 } else {
                     column![
                         label("Your code", 11, k.tertiary),
@@ -525,10 +538,13 @@ impl App {
             // Large: who's nearby beside a place to drop files.
             Shape::Large => {
                 let code: El<'_> = if has_pin {
-                    column![label("Your code", 11, k.tertiary), pin_button(14.)]
-                        .spacing(4)
-                        .align_x(Alignment::End)
-                        .into()
+                    column![
+                        label("Your code", 11, k.tertiary),
+                        pin_button(14., 82., 26.)
+                    ]
+                    .spacing(4)
+                    .align_x(Alignment::End)
+                    .into()
                 } else {
                     Space::new().into()
                 };

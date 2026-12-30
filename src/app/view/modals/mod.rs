@@ -157,7 +157,12 @@ impl App {
             Modal::PhoneSetup(_) | Modal::LogTimeSetup(_) => (500., FORM_PAD),
             _ => (FORM_WIDTH, FORM_PAD),
         };
-        let scroll = scrollable(body).direction(slim()).style(rail(k));
+        // Its scrollbar goes in the room beside the words, never over them.
+        let bar = if pad == 0 { 0. } else { 14. };
+        let beside = crate::theme::pad(0., bar, 0., 0.);
+        let scroll = scrollable(container(body).padding(beside))
+            .direction(slim())
+            .style(rail(k));
         // Tall popups keep their close row under the scrolling body, so it
         // stays in view on short windows.
         let content: El<'_> = match self.sheet_footer(k, m) {
@@ -166,13 +171,15 @@ impl App {
                 let room = self.window_size.height - BAR - TOP_GAP - 20. - 2. * f32::from(pad);
                 column![
                     container(scroll).max_height((room - footer_h).max(120.)),
-                    footer
+                    container(footer).padding(beside),
                 ]
                 .into()
             }
             None => scroll.into(),
         };
-        (content, width, pad)
+        let edge = f32::from(pad);
+        let content = container(content).padding(crate::theme::pad(edge, edge - bar, edge, edge));
+        (content.into(), width, 0)
     }
 
     /// How far the popup `m` has come in. The first one waits a moment so
@@ -233,6 +240,9 @@ impl App {
             return None;
         }
         match m {
+            Modal::PhoneSetup(step) => foot(self.phone_setup_foot(k, *step)),
+            Modal::LogTimeSetup(step) => foot(self.logtime_setup_foot(k, *step)),
+            Modal::BrowserSetup(step) => foot(self.browser_setup_foot(k, *step)?),
             Modal::FocusTask(id) => {
                 use crate::app::update::focus::FocusMsg;
                 self.focus.task(*id)?;
@@ -249,10 +259,7 @@ impl App {
                 } else {
                     btn(k, Btn::Push, None, "Done", Some(Msg::Close))
                 };
-                let footer = row![fill_w(), foot_btn.padding([8, 18])]
-                    .align_y(Alignment::Center)
-                    .padding(pad(12., 0., 0., 0.));
-                Some((footer.into(), 12. + 34.))
+                foot(row![fill_w(), foot_btn].into())
             }
             _ => None,
         }
@@ -310,6 +317,12 @@ impl App {
         }
     }
 
+    /// Whether a password can be sent now. It can while its camera is
+    /// stopping.
+    pub(super) fn password_sent(&self) -> bool {
+        !self.busy || (self.password_can_wait() && !self.confirm_waiting)
+    }
+
     pub(super) fn buttons<'a>(
         &self,
         k: Colors,
@@ -330,12 +343,16 @@ impl App {
                 confirm.1,
                 None,
                 confirm.0,
-                // The password can be sent while its camera is stopping.
-                (!self.busy || (self.password_can_wait() && !self.confirm_waiting))
-                    .then_some(confirm.2)
+                self.password_sent().then_some(confirm.2)
             ),
         ]
         .spacing(8)
         .into()
     }
+}
+
+/// A row of buttons under a popup, with the room above it, and their height.
+fn foot(buttons: El<'_>) -> Option<(El<'_>, f32)> {
+    let row = container(buttons).padding(pad(12., 0., 0., 0.));
+    Some((row.into(), 12. + 31.))
 }

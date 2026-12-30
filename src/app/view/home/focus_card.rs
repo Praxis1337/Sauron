@@ -10,18 +10,18 @@
 
 use super::super::{widgets::*, El};
 use super::{
-    cards::{card, card_head, serif_line, single_line, VALUE_PX},
+    cards::{card, card_head, own_press, serif_line, single_line, VALUE_PX},
     grid::TileLook,
 };
 use crate::{
     app::{focus::Mode, update::focus::FocusMsg, App, Msg},
     icons::{icon, Icon},
-    theme::{alpha, boxed, fill, rgb, Colors},
+    theme::{alpha, boxed, button_paint, fill, icon_paint, rgb, Btn, Colors},
 };
 use iced::{
     alignment,
     widget::{button, column, container, row, text, Column, Space},
-    Alignment, Color, Length, Theme,
+    Alignment, Color, Length,
 };
 use sauron::{
     focus::Task,
@@ -31,30 +31,38 @@ use sauron::{
 /// Said on the card while `Tasks.md` can't be read.
 const PAUSED_LINE: &str = "Can't read Tasks.md. Open Focus for details.";
 
-/// A small round tick button.
-fn tick<'a>(k: Colors, done: bool, msg: Option<Msg>) -> El<'a> {
+/// A small round tick button, with room around it to hit: as high as a row
+/// of the list it's in.
+fn tick<'a>(k: Colors, look: TileLook, done: bool, msg: Option<Msg>) -> El<'a> {
+    // It fades whole while it can't be pressed.
+    let k = if msg.is_some() { k } else { k.faded(0.4) };
     let inner: El<'a> = if done {
-        icon(Icon::Check, 8).color(Color::WHITE).into()
+        icon(Icon::Check, 8)
+            .color(alpha(Color::WHITE, k.text.a))
+            .into()
     } else {
         Space::new().into()
     };
-    button(
-        container(inner)
-            .width(15)
-            .height(15)
-            .align_x(alignment::Horizontal::Center)
-            .align_y(alignment::Vertical::Center)
-            .style(boxed(
-                if done { k.accent } else { Color::TRANSPARENT },
-                if done { k.accent } else { k.control_edge },
-                1.5,
-                8.,
-            )),
+    let ring = container(inner)
+        .width(15)
+        .height(15)
+        .align_x(alignment::Horizontal::Center)
+        .align_y(alignment::Vertical::Center)
+        .style(boxed(
+            if done { k.accent } else { Color::TRANSPARENT },
+            if done { k.accent } else { k.control_edge },
+            1.5,
+            8.,
+        ));
+    own_press(
+        look,
+        button(container(ring).center(Length::Fill))
+            .width(22)
+            .height(22)
+            .padding(0)
+            .on_press_maybe(msg)
+            .style(icon_paint(k)),
     )
-    .padding(0)
-    .on_press_maybe(msg)
-    .style(|_: &Theme, _| button::Style::default())
-    .into()
 }
 
 impl App {
@@ -99,15 +107,11 @@ impl App {
             Mode::Pomodoro => "Pomodoro",
         };
         let play = |size: f32| -> El<'_> {
-            let accent = k.accent;
             button(
-                container(
-                    icon(
-                        if t.running { Icon::Pause } else { Icon::Play },
-                        (size * 0.36) as u16,
-                    )
-                    .color(Color::WHITE),
-                )
+                container(icon(
+                    if t.running { Icon::Pause } else { Icon::Play },
+                    (size * 0.36) as u16,
+                ))
                 .width(size)
                 .height(size)
                 .align_x(alignment::Horizontal::Center)
@@ -115,37 +119,25 @@ impl App {
             )
             .padding(0)
             .on_press_maybe(live.then_some(Msg::Flow(FocusMsg::Toggle)))
-            .style(move |_: &Theme, st| button::Style {
-                background: Some(
-                    match st {
-                        button::Status::Hovered | button::Status::Pressed => alpha(accent, 0.85),
-                        _ => accent,
-                    }
-                    .into(),
-                ),
-                border: iced::Border {
-                    radius: (size / 2.).into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
+            .style(button_paint(k, Btn::Primary))
             .into()
         };
         // A task's steps, each with its own tick.
         let steps = |max: usize| -> El<'_> {
-            let mut c = Column::new().spacing(7);
+            let mut c = Column::new();
             if let Some(task) = task {
                 for (i, (step, done)) in task.steps.iter().enumerate().take(max) {
                     c = c.push(
                         row![
                             tick(
                                 k,
+                                look,
                                 *done,
                                 edit.then_some(Msg::Flow(FocusMsg::StepToggle(task.id, i)))
                             ),
                             single_line(step, 12, if *done { k.tertiary } else { k.text }),
                         ]
-                        .spacing(8)
+                        .spacing(4)
                         .align_y(Alignment::Center),
                     );
                 }
@@ -202,12 +194,13 @@ impl App {
                     Some((id, i, step)) => row![
                         tick(
                             k,
+                            look,
                             false,
                             edit.then_some(Msg::Flow(FocusMsg::StepToggle(id, i)))
                         ),
                         single_line(step, 12, k.secondary),
                     ]
-                    .spacing(8)
+                    .spacing(4)
                     .align_y(Alignment::Center)
                     .into(),
                     None => label(
@@ -289,24 +282,21 @@ impl App {
                 };
                 // The rest of Now: tick it done, or move the timer to it.
                 let current = task.map(|t| t.id);
-                let mut others = Column::new().spacing(4).push(label(
-                    format!("{open} of 3 in Now"),
-                    11,
-                    k.tertiary,
-                ));
+                let mut others =
+                    Column::new().push(label(format!("{open} of 3 in Now"), 11, k.tertiary));
                 let mut any = false;
                 for o in fo.now().filter(|o| Some(o.id) != current) {
                     any = true;
+                    let done = edit.then_some(Msg::Flow(FocusMsg::Tick(o.id)));
+                    let switch = live.then_some(Msg::Flow(FocusMsg::Attach(o.id)));
                     others = others.push(
                         row![
-                            tick(k, false, edit.then_some(Msg::Flow(FocusMsg::Tick(o.id)))),
+                            tick(k, look, false, done),
                             single_line(&o.title, 12, k.text),
-                            button(text("Switch").size(11).color(k.accent))
-                                .padding([1, 4])
-                                .on_press_maybe(live.then_some(Msg::Flow(FocusMsg::Attach(o.id))))
-                                .style(|_: &Theme, _| button::Style::default()),
+                            // No higher than the row, as the card is full.
+                            link(k, "Switch", switch).padding([2, 4]),
                         ]
-                        .spacing(8)
+                        .spacing(4)
                         .align_y(Alignment::Center),
                     );
                 }

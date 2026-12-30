@@ -43,7 +43,9 @@ const F_GAP: f32 = 9.;
 fn focus_buttons(c: &mut Canvas, f: &FocusNow) -> Vec<(FocusHit, f32, f32)> {
     let mut list = vec![(FocusHit::Toggle, 44.)];
     if f.length_secs.is_some() {
+        c.bold = true;
         list.push((FocusHit::More, c.width(MORE, 13) + 30.));
+        c.bold = false;
     }
     list.push((FocusHit::Stop, F_BUTTONS.1));
     let mut x = F_TEXT;
@@ -168,7 +170,7 @@ pub(super) fn focus_rows(
             let (cx, cy) = (ox + x + w / 2., oy + line);
             let fill = match (hit, lit) {
                 (FocusHit::Toggle, false) => k.text,
-                (FocusHit::Toggle, true) => mix(k.text, Color::WHITE, 0.6),
+                (FocusHit::Toggle, true) => Color { a: 0.85, ..k.text },
                 (_, true) => veil(k, 0.2),
                 _ => veil(k, 0.11),
             };
@@ -178,7 +180,11 @@ pub(super) fn focus_rows(
                     let ink = if k.dark { rgb(0x1f1b19) } else { Color::WHITE };
                     toggle_glyph(c, cx, cy, 0.95, f.running, ink);
                 }
-                FocusHit::More => c.center(MORE, cx as i32, cy as i32, 13, k.text),
+                FocusHit::More => {
+                    c.bold = true;
+                    c.center(MORE, cx as i32, cy as i32, 13, k.text);
+                    c.bold = false;
+                }
                 FocusHit::Stop => c.rect(cx - 5.5, cy - 5.5, 11., 11., 2.5, k.text),
             }
         }

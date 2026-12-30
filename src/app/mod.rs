@@ -449,6 +449,9 @@ pub struct App {
     /// The chosen browsers running now (id, processes), checked in the
     /// background while the setup shows its check step.
     guide_open: Vec<(&'static str, Vec<u32>)>,
+    /// When the running browsers were last asked to close, so they can be
+    /// asked again if one doesn't.
+    guide_closing: Option<Instant>,
     guide_notes: Vec<String>,
     /// Folders chosen by hand in the setup, protected with the browsers.
     guide_folders: Vec<PathBuf>,
@@ -715,6 +718,7 @@ impl App {
             guide_picked: BTreeSet::new(),
             guide_plan: None,
             guide_open: Vec::new(),
+            guide_closing: None,
             guide_notes: Vec::new(),
             guide_folders: Vec::new(),
             remove_picked: BTreeSet::new(),

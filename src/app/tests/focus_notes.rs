@@ -82,6 +82,7 @@ fn focus_tasks_notes_and_timer_work_and_save_as_markdown() {
     // Delete takes two presses, and keeps the file in .trash.
     let _ = app.update(Msg::Flow(FocusMsg::Delete));
     assert!(app.focus.dir.join("School/Roadmap.md").is_file());
+    app.focus.delete_armed.as_mut().unwrap().1 = a_moment_ago();
     let _ = app.update(Msg::Flow(FocusMsg::Delete));
     assert!(!app.focus.dir.join("School/Roadmap.md").exists());
     assert!(app.focus.dir.join(".trash/Roadmap.md").is_file());
@@ -200,6 +201,9 @@ fn focus_editor_archive_lists_attach_custom_lengths_and_read_checkboxes() {
     let _ = app.update(Msg::Flow(FocusMsg::TaskDelete));
     assert!(app.focus.task(next_id).is_some(), "first press only arms");
     let _ = app.update(Msg::Flow(FocusMsg::TaskDelete));
+    assert!(app.focus.task(next_id).is_some(), "nor does a double-click");
+    app.focus.task_editor.as_mut().unwrap().delete_armed = Some(a_moment_ago());
+    let _ = app.update(Msg::Flow(FocusMsg::TaskDelete));
     assert!(app.focus.task(next_id).is_none());
     assert!(app.focus.task_editor.is_none());
 
@@ -217,6 +221,7 @@ fn focus_editor_archive_lists_attach_custom_lengths_and_read_checkboxes() {
     let _ = app.update(Msg::Flow(FocusMsg::ClearDone));
     assert!(app.focus.clear_done_armed.is_some());
     let _ = app.view();
+    app.focus.clear_done_armed = Some(a_moment_ago());
     let _ = app.update(Msg::Flow(FocusMsg::ClearDone));
     assert!(app.focus.task(proj_id).is_none());
     assert!(
@@ -266,6 +271,7 @@ fn focus_editor_archive_lists_attach_custom_lengths_and_read_checkboxes() {
     let a = find(&app, "A");
     let _ = app.update(Msg::Flow(FocusMsg::EditTask(a)));
     let _ = app.update(Msg::Flow(FocusMsg::TaskDelete));
+    app.focus.task_editor.as_mut().unwrap().delete_armed = Some(a_moment_ago());
     let _ = app.update(Msg::Flow(FocusMsg::TaskDelete));
     app.focus.tasks_dirty = Some(Instant::now() - Duration::from_secs(1));
     let _ = app.focus_tick();
@@ -1044,6 +1050,12 @@ fn notes_trash_markdown_and_shortcuts_in_the_app() {
     let _ = app.update(Msg::Flow(FocusMsg::TrashNote("Plan".into())));
     let _ = app.update(Msg::Flow(FocusMsg::EmptyTrash));
     assert_eq!(app.focus.trash.len(), 1, "first press only arms it");
+    let _ = app.update(Msg::Flow(FocusMsg::EmptyTrash));
+    assert!(
+        !app.focus.trash.is_empty(),
+        "a double-click empties nothing"
+    );
+    app.focus.trash_armed.as_mut().unwrap().1 = a_moment_ago();
     let _ = app.update(Msg::Flow(FocusMsg::EmptyTrash));
     assert!(app.focus.trash.is_empty());
     // Ctrl+/ opens Settings on the shortcuts; the new sections draw.

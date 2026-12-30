@@ -21,7 +21,7 @@ use crate::{
 };
 use iced::{
     alignment,
-    widget::{column, container, row, text, Column, Row, Space},
+    widget::{column, container, opaque, row, text, Column, Row, Space},
     Alignment, Color, Length,
 };
 use sauron::{
@@ -134,6 +134,17 @@ pub(super) fn card<'a>(
         .clip(true)
         .style(tile_style(k, alert, look, 16.))
         .into()
+}
+
+/// A card's button that can be off. Off, it does nothing: on its own it
+/// would let the press through to the card, which opens its page. In
+/// Customize the press has to get there, as the whole card is held.
+pub(super) fn own_press<'a>(look: TileLook, button: impl Into<El<'a>>) -> El<'a> {
+    if look.editing {
+        button.into()
+    } else {
+        opaque(button)
+    }
 }
 
 impl App {
@@ -513,8 +524,11 @@ impl App {
             .push(container(list).padding([4, 0]))
             .push(Space::new().height(Length::Fill));
             if any_open {
-                let action: Option<Msg> = (!look.editing).then_some(Msg::LockAll);
-                body = body.push(btn_wide(k, Btn::Push, Some(Icon::Lock), "Lock all", action));
+                let action = (!look.editing && !self.busy).then_some(Msg::LockAll);
+                body = body.push(own_press(
+                    look,
+                    btn_wide(k, Btn::Push, Some(Icon::Lock), "Lock all", action),
+                ));
             }
             return card(k, false, look, [14, 16], body.height(Length::Fill));
         }
@@ -550,10 +564,17 @@ impl App {
     }
 
     /// Eyes Comfort: quick screen-coat toggle + break countdown line across all sizes.
-    pub(super) fn eyes_card(&self, k: Colors, shape: Shape, look: TileLook) -> El<'_> {
+    pub(super) fn eyes_card(
+        &self,
+        k: Colors,
+        shape: Shape,
+        w: f32,
+        h: f32,
+        look: TileLook,
+    ) -> El<'_> {
         match shape {
-            Shape::Tall => return self.eyes_tall(k, look),
-            Shape::Large => return self.eyes_large(k, look),
+            Shape::Tall => return self.eyes_tall(k, w, h, look),
+            Shape::Large => return self.eyes_large(k, w, h, look),
             _ => {}
         }
         let ec = &self.c.eye_comfort;
@@ -572,7 +593,7 @@ impl App {
             switch(
                 k,
                 ec.dim_enabled,
-                16,
+                18,
                 self.flip("eye_dim"),
                 Msg::EyeDimToggle,
             )
@@ -661,4 +682,54 @@ fn short_home_path(home: &Path, dir: &Path, max_chars: usize) -> String {
         dir.display().to_string()
     };
     truncate_tail(&pretty, max_chars)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::{
+        advanced::{
+            clipboard,
+            layout::{Layout, Limits},
+            widget::Tree,
+            Shell,
+        },
+        mouse, Event, Point, Rectangle, Size,
+    };
+
+    /// Whether a press on a button that's off stops there, rather than going
+    /// on to the card under it.
+    fn stops(editing: bool) -> bool {
+        let look = TileLook {
+            editing,
+            ..TileLook::default()
+        };
+        let k = Colors::new(sauron::config::ThemeMode::Dark);
+        let mut button = own_press(look, btn(k, Btn::Push, None, "Lock all", None));
+        let pen = crate::glass_card::tests::renderer();
+        let mut tree = Tree::new(&button);
+        let room = Limits::new(Size::ZERO, Size::new(300., 100.));
+        let node = button.as_widget_mut().layout(&mut tree, &pen, &room);
+        let mut said = Vec::new();
+        let mut shell = Shell::new(&mut said);
+        button.as_widget_mut().update(
+            &mut tree,
+            &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Layout::new(&node),
+            mouse::Cursor::Available(Point::new(20., 10.)),
+            &pen,
+            &mut clipboard::Null,
+            &mut shell,
+            &Rectangle::with_size(Size::new(300., 100.)),
+        );
+        let stopped = shell.is_event_captured();
+        assert!(said.is_empty());
+        stopped
+    }
+
+    #[test]
+    fn a_button_that_is_off_keeps_the_press_but_not_in_customize() {
+        assert!(stops(false), "the card's page would open");
+        assert!(!stops(true), "the widget couldn't be picked up by it");
+    }
 }

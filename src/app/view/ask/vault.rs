@@ -122,10 +122,7 @@ impl App {
             )
             .yes("Done", Msg::Close);
         }
-        let picked = lines
-            .iter()
-            .filter(|l| matches!(l.end, End::Switch(true, ..)))
-            .count();
+        let picked = lines.iter().any(|l| matches!(l.end, End::Switch(true, ..)));
         let mut q = Question::new(
             "pick",
             Sign::Open,
@@ -134,16 +131,9 @@ impl App {
         )
         .part(Part::Lines(lines))
         .no("Cancel", Msg::Close)
-        .yes(
-            if picked == 0 {
-                "Continue".to_string()
-            } else {
-                format!("Continue with {picked}")
-            },
-            Msg::RemoveSelectConfirm,
-        );
+        .yes("Continue", Msg::RemoveSelectConfirm);
         q.error = self.ask_error();
-        if picked == 0 {
+        if !picked {
             q.not_yet();
         }
         q

@@ -276,7 +276,8 @@ impl<'a> Canvas<'a> {
             )
         }
     }
-    /// A pill-shaped button from its top left, its label centred on it.
+    /// A pill-shaped button from its top left, its label bold and centred on
+    /// it: whoever lays it out measures the label bold too.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn button(
         &mut self,
@@ -289,7 +290,9 @@ impl<'a> Canvas<'a> {
         ink: Color,
     ) {
         self.rect(x, y, w, h, h / 2., fill);
+        let was = std::mem::replace(&mut self.bold, true);
         self.center(label, (x + w / 2.) as i32, (y + h / 2.) as i32, 12, ink);
+        self.bold = was;
     }
     pub(super) fn text(&mut self, s: &str, x: i32, y: i32, px: u8, color: Color) {
         self.label(s, x, y, px, color, false)

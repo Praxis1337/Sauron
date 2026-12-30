@@ -4,12 +4,11 @@
 use super::super::super::{App, Msg};
 use super::super::{widgets::*, El};
 use crate::{
-    icons::{icon, Icon},
-    theme::{alpha, boxed, button_paint, Btn, Colors},
+    icons::Icon,
+    theme::{alpha, boxed, Btn, Colors},
 };
 use iced::{
-    alignment,
-    widget::{button, container, row, Column, Row, Space},
+    widget::{container, row, Column, Row},
     Alignment, Color, Length, Theme,
 };
 
@@ -30,14 +29,14 @@ impl App {
             }
             body = body.push(row![
                 fill_w(),
-                btn(k, Btn::Primary, None, "Done", Some(Msg::Close))
+                btn(k, Btn::Push, None, "Done", Some(Msg::Close))
             ]);
             return container(body).into();
         };
         let Some(draft) = self.focus.task_editor.as_ref().filter(|d| d.id == id) else {
             body = body.push(sheet_title(k, &task.title)).push(row![
                 fill_w(),
-                btn(k, Btn::Primary, None, "Done", Some(Msg::Close))
+                btn(k, Btn::Push, None, "Done", Some(Msg::Close))
             ]);
             return container(body).into();
         };
@@ -153,35 +152,22 @@ impl App {
         for (i, (step, done)) in draft.steps.iter().enumerate() {
             sub_list = sub_list.push(
                 row![
-                    button(
-                        container(if *done {
-                            El::from(icon(Icon::Check, 11).color(Color::WHITE))
-                        } else {
-                            Space::new().width(11).height(11).into()
-                        })
-                        .width(18)
-                        .height(18)
-                        .align_x(alignment::Horizontal::Center)
-                        .align_y(alignment::Vertical::Center)
-                        .style(boxed(
-                            if *done { k.accent } else { Color::TRANSPARENT },
-                            if *done { k.accent } else { k.control_edge },
-                            1.,
-                            5.,
-                        )),
-                    )
-                    .padding(0)
-                    .on_press(Msg::Flow(FocusMsg::TaskStepToggle(i)))
-                    .style(button_paint(k, Btn::Plain)),
+                    super::super::focus::check(
+                        k,
+                        *done,
+                        (!paused).then(|| Msg::Flow(FocusMsg::TaskStepToggle(i)))
+                    ),
                     text_input("Subtask", step)
                         .on_input(move |s| Msg::Flow(FocusMsg::TaskStepText(i, s)))
                         .size(13)
                         .padding([5, 8])
                         .style(inline_input_style),
-                    button(icon(Icon::X, 11).color(k.tertiary))
-                        .padding([4, 6])
-                        .on_press(Msg::Flow(FocusMsg::TaskStepRemove(i)))
-                        .style(button_paint(k, Btn::Plain)),
+                    icon_btn(
+                        k,
+                        Icon::X,
+                        11,
+                        (!paused).then(|| Msg::Flow(FocusMsg::TaskStepRemove(i)))
+                    ),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),

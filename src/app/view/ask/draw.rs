@@ -11,8 +11,8 @@ use crate::app::{
 };
 use crate::popup::balanced;
 use crate::theme::{
-    alpha, boxed, button_paint, choose_fonts, entry_paint, fill, pad, rail, slim, ui_font, Btn,
-    Colors,
+    alpha, boxed, button_paint, choose_fonts, entry_paint, fill, link_paint, mix, pad, rail, slim,
+    ui_font, Btn, Colors,
 };
 use iced::{
     alignment::Horizontal,
@@ -47,6 +47,8 @@ const PAIR: usize = 52;
 const NOTES: f32 = 200.;
 /// How soft a sign is as it comes and goes.
 const SOFT: f32 = 10.;
+/// How much of the words' colour is behind a row that's pointed at.
+const POINTED: f32 = 0.07;
 
 /// Lines centred under one another.
 pub(in crate::app::view) fn centred<'a>(
@@ -96,34 +98,41 @@ impl Pen {
         self.k.faded(self.parts)
     }
 
-    /// A round button.
-    fn button<'a>(&self, kind: Btn, choice: &Choice, side: u16) -> El<'a> {
+    /// A round button, with room for the `other` name it has at times.
+    fn button<'a>(&self, kind: Btn, choice: &Choice, other: Option<&str>, side: u16) -> El<'a> {
         let (k, left) = (self.k, self.parts);
-        let name = truncate_tail(&choice.name, 34);
-        button(
-            text(name)
+        // On its way out it can't be pressed, but it fades in its own colour.
+        let leaving = !self.live && choice.msg.is_some();
+        let words = |name: &str| -> El<'a> {
+            text(truncate_tail(name, 34))
                 .size(14)
                 .font(ui_font(Weight::Semibold))
-                .wrapping(iced::widget::text::Wrapping::None),
-        )
-        .on_press_maybe(choice.msg.clone().filter(|_| self.live))
-        .padding([9, side])
-        .style(move |theme: &Theme, status| {
-            let mut style = button_paint(k, kind)(theme, status);
-            if let Some(Background::Color(c)) = style.background {
-                style.background = Some(faded(c, left).into());
-            }
-            style.text_color = faded(style.text_color, left);
-            style.border.color = faded(style.border.color, left);
-            style.border.radius = 18.into();
-            style
-        })
-        .into()
+                .wrapping(iced::widget::text::Wrapping::None)
+                .into()
+        };
+        button(steady(words(&choice.name), other.map(words)))
+            .on_press_maybe(choice.msg.clone().filter(|_| self.live))
+            .padding([9, side])
+            .style(move |theme: &Theme, status| {
+                let status = if leaving {
+                    button::Status::Active
+                } else {
+                    status
+                };
+                let mut style = button_paint(k, kind)(theme, status);
+                if let Some(Background::Color(c)) = style.background {
+                    style.background = Some(faded(c, left).into());
+                }
+                style.text_color = faded(style.text_color, left);
+                style.border.color = faded(style.border.color, left);
+                style.border.radius = 18.into();
+                style
+            })
+            .into()
     }
 
     /// A link: only its words.
     fn link<'a>(&self, name: &str, msg: Option<Msg>) -> El<'a> {
-        let ink = self.part().accent;
         button(
             text(name.to_owned())
                 .size(14)
@@ -131,14 +140,7 @@ impl Pen {
         )
         .on_press_maybe(msg.filter(|_| self.live))
         .padding([9, 0])
-        .style(move |_: &Theme, status| button::Style {
-            text_color: match status {
-                button::Status::Disabled => faded(ink, 0.4),
-                button::Status::Hovered => faded(ink, 0.8),
-                _ => ink,
-            },
-            ..Default::default()
-        })
+        .style(link_paint(self.part(), false))
         .into()
     }
 
@@ -187,7 +189,7 @@ impl Pen {
                         name: name.into(),
                         msg: Some(msg.clone()),
                     };
-                    self.button(Btn::Push, &choice, 13)
+                    self.button(Btn::Push, &choice, None, 13)
                 };
                 inside = inside.push(
                     row![
@@ -228,6 +230,7 @@ impl Pen {
             .align_y(Alignment::Center)
             .padding([7, 14]);
         let plain = boxed(k.card_inset, k.card_edge, 1., 14.);
+        let pointed = mix(k.card_inset, k.text, POINTED);
         let Some(msg) = press else {
             return inside.style(plain).into();
         };
@@ -239,9 +242,7 @@ impl Pen {
                 let still = plain(theme);
                 button::Style {
                     background: match status {
-                        button::Status::Hovered | button::Status::Pressed => {
-                            Some(k.control_fill.into())
-                        }
+                        button::Status::Hovered | button::Status::Pressed => Some(pointed.into()),
                         _ => still.background,
                     },
                     border: still.border,
@@ -282,7 +283,7 @@ impl Pen {
             .on_press_maybe(self.live.then(|| day.msg.clone()))
             .style(move |_: &Theme, status| button::Style {
                 background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                    .then_some(k.control_fill.into()),
+                    .then_some(alpha(k.text, POINTED).into()),
                 border: iced::border::rounded(10),
                 text_color: k.text,
                 ..Default::default()
@@ -311,7 +312,7 @@ impl Pen {
                         background: match status {
                             _ if on => Some(k.accent.into()),
                             button::Status::Hovered | button::Status::Pressed => {
-                                Some(k.control_fill.into())
+                                Some(alpha(k.text, POINTED).into())
                             }
                             _ => None,
                         },
@@ -462,7 +463,7 @@ impl App {
         }
         if let Some(help) = &q.help {
             body = body.push(
-                container(pen.button(Btn::Push, help, 13))
+                container(pen.button(Btn::Push, help, None, 13))
                     .center_x(Length::Fill)
                     .padding(pad(9., 0., 0., 0.)),
             );
@@ -560,7 +561,7 @@ impl App {
         match from.map(|(was, _)| was) {
             // The same sign: at most its colour changes.
             Some(was) if was.sign == now.sign && was.ring == now.ring => {
-                put(now, crate::theme::mix(was.ink.ink(dark), ink, y), 0., 1.);
+                put(now, mix(was.ink.ink(dark), ink, y), 0., 1.);
             }
             was => {
                 if let Some(was) = was.filter(|_| y < 1.) {
@@ -748,9 +749,13 @@ impl App {
         } else {
             13
         };
-        for (choice, kind) in [(&q.no, Btn::Push), (&q.mid, Btn::Push), (&q.yes, solid)] {
+        for (choice, other, kind) in [
+            (&q.no, None, Btn::Push),
+            (&q.mid, q.mid_else, Btn::Push),
+            (&q.yes, None, solid),
+        ] {
             if let Some(choice) = choice {
-                buttons = buttons.push(pen.button(kind, choice, side));
+                buttons = buttons.push(pen.button(kind, choice, other, side));
             }
         }
         match link {

@@ -74,6 +74,12 @@ impl App {
         self.vault_list_width() < 340.
     }
 
+    /// The program that encrypts is missing or refused, and Sauron can
+    /// install it: "Install" is then the page's one solid button.
+    pub(in crate::app::view) fn install_first(&self) -> bool {
+        self.helper_can_install && (self.helper_refused.is_some() || !self.helper_ready)
+    }
+
     /// What the program that encrypts needs, if anything. In Settings
     /// (`all`), an update that can wait shows too.
     pub(in crate::app::view) fn program_notice<'a>(&self, k: Colors, all: bool) -> Option<El<'a>> {
@@ -144,7 +150,7 @@ impl App {
                 "Your copy of gocryptfs is old. Update it with your package manager."
             };
             let words = says(k, "Encryption needs an update", text);
-            let button = update.then(|| press(Btn::Primary, "Update", Msg::UpdateGocryptfs));
+            let button = update.then(|| press(Btn::Push, "Update", Msg::UpdateGocryptfs));
             return Some(notice(
                 k,
                 k.warning,
@@ -173,34 +179,28 @@ impl App {
             .folder
             .as_deref()
             .map_or("a folder".into(), |dir| tilde_path(&self.p.home_dir, dir));
-        let mut actions = Column::new().spacing(6);
+        let mut can: Vec<(&str, Option<Msg>)> = Vec::new();
         if left.here {
             if let Some(dir) = &left.folder {
-                actions = actions.push(btn(
-                    k,
-                    Btn::Primary,
-                    None,
+                can.push((
                     "Finish encrypting…",
                     (!self.busy).then_some(Msg::BrowserGuide(None)),
                 ));
                 // Refused unless the folder has all of it.
                 if !left.emptied {
-                    actions = actions.push(btn(
-                        k,
-                        Btn::Push,
-                        None,
+                    can.push((
                         "Delete copy…",
-                        Some(Msg::DeleteBackup(dir.clone())),
+                        (!self.busy).then(|| Msg::DeleteBackup(dir.clone())),
                     ));
                 }
             }
-            actions = actions.push(btn(
-                k,
-                Btn::Push,
-                Some(Icon::ExternalLink),
-                "Show in Files",
-                Some(Msg::OpenFolder(left.backup.clone())),
-            ));
+            can.push(("Show in Files", Some(Msg::OpenFolder(left.backup.clone()))));
+        }
+        // One under the other, as wide as the widest.
+        let names: Vec<&str> = can.iter().map(|(name, _)| *name).collect();
+        let mut actions = Column::new().spacing(6);
+        for (name, msg) in can {
+            actions = actions.push(btn_steady(k, Btn::Push, None, name, &names, msg));
         }
         let words = says(k, format!("Encrypting {name} didn't finish"), left.advice());
         notice(
@@ -239,7 +239,7 @@ impl App {
                 Btn::Push,
                 None,
                 "Delete…",
-                Some(Msg::DeleteBackup(dir.to_path_buf())),
+                (!self.busy).then(|| Msg::DeleteBackup(dir.to_path_buf())),
             ),
         ]
         .spacing(6);
@@ -265,7 +265,7 @@ impl App {
             btn(k, Btn::Plain, None, "Not now", Some(Msg::FaceAgainLater)),
             btn(
                 k,
-                Btn::Primary,
+                Btn::Push,
                 None,
                 "Enroll",
                 (!self.busy).then_some(Msg::FaceAgain),

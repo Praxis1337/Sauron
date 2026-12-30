@@ -6,12 +6,12 @@ use super::{
     LIST_FOLDER_NAME_FIELD, LIST_NAME_FIELD, NOTE_READ_SCROLL,
 };
 use crate::app::{
-    focus::{NoteDrag, NoteMoved, Part},
+    focus::{again, Again, NoteDrag, NoteMoved, Part},
     App, Msg,
 };
 use iced::{widget::text_editor, Task as Cmd};
 use sauron::focus::{self as files, Note};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 impl App {
     /// Note, folder, graph and trash messages: everything `handle_focus`
@@ -211,7 +211,12 @@ impl App {
                 f.folder_input_at = Instant::now();
                 return iced::widget::operation::focus(FOLDER_FIELD);
             }
-            FocusMsg::HoverFolder(folder) => self.focus.hover_folder = folder,
+            FocusMsg::HoverFolder(folder) => self.focus.hover_folder = Some(folder),
+            FocusMsg::LeaveFolder(folder) => {
+                if self.focus.hover_folder.as_ref() == Some(&folder) {
+                    self.focus.hover_folder = None;
+                }
+            }
             FocusMsg::NamingDraft(s) => {
                 self.focus.naming_draft = s;
                 self.focus.error.clear();
@@ -626,13 +631,14 @@ impl App {
             }
             FocusMsg::DeleteTrashed(file) => {
                 let f = &mut self.focus;
-                let armed = f
-                    .trash_armed
-                    .as_ref()
-                    .is_some_and(|(a, at)| *a == file && at.elapsed() < Duration::from_secs(4));
-                if !armed {
-                    f.trash_armed = Some((file, Instant::now()));
-                    return Cmd::none();
+                let asked = f.trash_armed.as_ref().filter(|(a, _)| *a == file);
+                match again(asked.map(|(_, at)| *at)) {
+                    Again::Yes => {}
+                    Again::TooSoon => return Cmd::none(),
+                    Again::First => {
+                        f.trash_armed = Some((file, Instant::now()));
+                        return Cmd::none();
+                    }
                 }
                 f.trash_armed = None;
                 if let Err(e) = files::delete_trashed(&f.dir, &file) {
@@ -642,13 +648,14 @@ impl App {
             }
             FocusMsg::EmptyTrash => {
                 let f = &mut self.focus;
-                let armed = f
-                    .trash_armed
-                    .as_ref()
-                    .is_some_and(|(a, at)| a.is_empty() && at.elapsed() < Duration::from_secs(4));
-                if !armed {
-                    f.trash_armed = Some((String::new(), Instant::now()));
-                    return Cmd::none();
+                let asked = f.trash_armed.as_ref().filter(|(a, _)| a.is_empty());
+                match again(asked.map(|(_, at)| *at)) {
+                    Again::Yes => {}
+                    Again::TooSoon => return Cmd::none(),
+                    Again::First => {
+                        f.trash_armed = Some((String::new(), Instant::now()));
+                        return Cmd::none();
+                    }
                 }
                 f.trash_armed = None;
                 for t in std::mem::take(&mut f.trash) {
@@ -1097,12 +1104,15 @@ impl App {
         if f.notes.get(i).is_none() {
             return;
         }
-        let armed = f
-            .delete_armed
-            .is_some_and(|(j, at)| j == i && at.elapsed() < Duration::from_secs(4));
-        if !confirmed && !armed {
-            f.delete_armed = Some((i, Instant::now()));
-            return;
+        let asked = f.delete_armed.filter(|(j, _)| *j == i);
+        match again(asked.map(|(_, at)| at)) {
+            _ if confirmed => {}
+            Again::Yes => {}
+            Again::TooSoon => return,
+            Again::First => {
+                f.delete_armed = Some((i, Instant::now()));
+                return;
+            }
         }
         f.delete_armed = None;
         let path = f.notes[i].path();

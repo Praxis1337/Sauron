@@ -4,7 +4,7 @@ use super::super::{
     island::{Mode, Shape, FOCUS, MEDIA},
     media::Playing,
 };
-use super::{canvas::Canvas, card_left, faint, glyphs::bars};
+use super::{canvas::Canvas, card_left, glyphs::bars, veil};
 use crate::theme::Colors;
 use iced::Color;
 
@@ -110,7 +110,7 @@ pub(super) fn draw_tabs(
         return;
     }
     let w = tabs_w(tabs.media.is_some(), tabs.focus);
-    c.rect(x, y, w, TAB_H, TAB_H / 2., faint(0.07));
+    c.rect(x, y, w, TAB_H, TAB_H / 2., veil(k, 0.07));
     let at = |m: Mode| rects.iter().find(|r| r.0 == m).map(|r| (r.1, r.2));
     let to = at(page).unwrap_or((2., 62.));
     let from = at(tabs.glide.0).unwrap_or(to);
@@ -122,7 +122,7 @@ pub(super) fn draw_tabs(
         hw,
         TAB_H - 4.,
         (TAB_H - 4.) / 2.,
-        faint(0.16),
+        veil(k, 0.16),
     );
     let cy = y + TAB_H / 2.;
     for (m, rx, rw) in rects {
