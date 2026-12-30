@@ -538,7 +538,7 @@ impl Config {
                         .ok()
                         .and_then(|s| s.parse::<u8>().ok())
                     {
-                        // The first is from when the dial went on to darker.
+                        // The first is from when the slider went on to darker.
                         if key.as_str() == "eye_dim" {
                             parsed_eye_dim_level = Some(v.min(100));
                         } else {

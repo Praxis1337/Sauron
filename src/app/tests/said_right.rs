@@ -212,13 +212,13 @@ fn eyes_shows_the_numbers_that_were_picked() {
     let shown = texts(&app);
     assert!(shown.iter().any(|t| t == "Dimmed 25%"), "{shown:?}");
     assert!(!shown.iter().any(|t| t.contains("19%")));
-    assert!(shown.iter().any(|t| t == "40:00") && says(&app, "to your break"));
+    assert!(says(&app, "40:00 to your break") && says(&app, "Every 40 minutes"));
     // The note before a break isn't the break yet.
     app.eyes.timer.reset(Instant::now());
     app.eyes.timer.break_active = true;
-    assert!(says(&app, "Soon") && says(&app, "time for a break"));
+    assert!(says(&app, "Break soon") && says(&app, "Get ready to look far away."));
     app.eyes.timer.start_break();
-    assert!(says(&app, "Look far away") && says(&app, "your break is on"));
+    assert!(says(&app, "Look far away") && says(&app, "Your break is on."));
     std::fs::remove_dir_all(home).unwrap();
 }
 

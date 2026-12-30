@@ -807,7 +807,7 @@ fn the_pill_says_once_that_it_can_be_slid() {
     app.c.eye_comfort.reminder_enabled = false;
     tick(&mut app);
     assert_eq!(told(&app), 0, "nothing to dim");
-    // Not off the top bar, nor under the hand that turns the ring.
+    // Not off the top bar, nor under the hand that slides the light.
     app.c.eye_comfort.dim_enabled = true;
     app.c.desktop_clock.docked = false;
     tick(&mut app);
@@ -829,15 +829,12 @@ fn the_pill_says_once_that_it_can_be_slid() {
     app.eyes.taught = long_ago();
     tick(&mut app);
     assert!(told(&app) == 1 && app.c.eye_slider_seen);
-    // Asked for on the Eyes page: again, one at a time, and not while the
-    // island asks something.
+    // Not while the island asks something.
     app.desktop_clock.moments.clear();
-    let _ = app.update(Msg::EyeShowSlider);
-    let _ = app.update(Msg::EyeShowSlider);
-    assert_eq!(told(&app), 1);
-    app.desktop_clock.moments.clear();
-    assert!(app.island_note());
-    let _ = app.update(Msg::EyeShowSlider);
+    app.c.eye_slider_seen = false;
+    app.eyes.taught = long_ago();
+    assert!(app.island_note() && !app.pill_can_teach());
+    app.teach_slider_once();
     assert_eq!(told(&app), 0);
     app.desktop_clock.note = None;
     // Slid before it was said: known.

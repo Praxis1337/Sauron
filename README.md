@@ -93,8 +93,8 @@ A cluster post isn't your computer. You sit down, log in, work, and leave it to 
 
 | Share | Eyes |
 | :---: | :---: |
-| <img src="assets/screenshots/share.png" width="420" alt="Share: posts nearby and the receive code" /> | <img src="assets/screenshots/eyes.png" width="420" alt="Eyes: one dial to dim the screen and time breaks" /> |
-| Straight to another post, with a 6-digit code | One dial to dim the screen, and eye breaks |
+| <img src="assets/screenshots/share.png" width="420" alt="Share: posts nearby and the receive code" /> | <img src="assets/screenshots/eyes.png" width="420" alt="Eyes: a card of light to slide, and the time to the next break" /> |
+| Straight to another post, with a 6-digit code | Slide the light to dim the screen, and eye breaks |
 
 <sub>Every name, number and file in these pictures is made up.</sub>
 

@@ -21,7 +21,6 @@ fn eyes_comfort_controls_update_state_and_render_both_home_and_eyes_tab() {
     // Switch to Eyes tab, change tint, toggle 20-20-20 reminder, switch to 30m, open info sheet.
     let _ = app.update(Msg::Tab(Tab::Eyes));
     let _ = app.update(Msg::EyeTint(sauron::eye_comfort::EyeTint::CoolBlue));
-    let _ = app.update(Msg::EyeTintStrength(50));
     let _ = app.update(Msg::EyeReminderToggle(true));
     let _ = app.update(Msg::EyeInterval(30));
     assert_eq!(app.eyes.timer.interval_mins(), 30);
@@ -53,7 +52,7 @@ fn eyes_coat_switch_badge_and_break_window_stay_consistent() {
 
     // Home's slider at 0 turns the coat off, even with a tint picked.
     let _ = app.update(Msg::EyeTint(EyeTint::WarmAmber));
-    let _ = app.update(Msg::EyeTintStrength(60));
+    app.c.eye_comfort.tint_strength = 60;
     let _ = app.update(Msg::EyeDimLevel(40));
     assert!(app.c.eye_comfort.dim_enabled);
     let _ = app.update(Msg::EyeDimLevel(0));
@@ -63,7 +62,8 @@ fn eyes_coat_switch_badge_and_break_window_stay_consistent() {
     // "On" but drawing nothing never sticks: the switch follows the badge.
     app.c.eye_comfort.dim_enabled = true;
     app.c.eye_comfort.dim_level = 0;
-    let _ = app.update(Msg::EyeTintStrength(0));
+    app.c.eye_comfort.tint_strength = 0;
+    app.sync_eye_overlay();
     assert!(!app.c.eye_comfort.dim_enabled);
     assert_eq!(app.c.eye_comfort.effective_opacity_pct(), 0);
 

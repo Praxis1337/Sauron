@@ -492,7 +492,7 @@ fn unit_eye_comfort_settings_default_clamp_and_roundtrip() {
     assert_eq!(clamped.eye_comfort.tint_strength, 100);
     assert_eq!(clamped.eye_comfort.interval_mins, 40);
 
-    // A level from when the dial went on to darker looks the same, once.
+    // A level from when the slider went on to darker looks the same, once.
     let old = Config::parse_ini_bytes(b"[Settings]\neye_dim_level=30\n").unwrap();
     assert_eq!(old.eye_comfort.dim_level, 50);
     let saved = old.serialize_ini_bytes().unwrap();

@@ -33,12 +33,12 @@ In a Wayland session, without the helper, on a screen without colour tables, and
   - **Cool blue** (`#4A90E2`) — subtle cool tint
   - **Soft sage** (`#5CB874`) — calm green tint
   - **Rose** (`#C06C84`) — gentle rose tint
-- **Tint warmth / strength (`0–100%` slider)**: Maps to `0.00–0.30` (`MAX_TINT_ALPHA = 0.30`), composited over the black dimming layer using Porter-Duff `source-over` premultiplied ARGB math.
-- **Never too dark**: white keeps at least **55%** of the screen's full brightness (`LEAST_BRIGHT = 0.55`), so everything stays readable. The school's computers log out a session whose screen is too dark, and this stays above that. The tint and Night Light count too: the more Night Light already takes, the less each step of the dial dims, so the end of the dial is always the darkest there is. A screen that's darker than that by itself isn't dimmed. The window follows the same rule, but for the moment it takes over or hands back, when both can show for a frame, and on Wayland, where it can't see Night Light.
-- **Levels saved before** (`eye_dim_level`, when the dial went on to 75%) are carried over so the screen looks the same; 60% and up become 100%.
+- **Tint strength (`eye_tint_strength`, `0–100%`)**: kept as saved, 35% at first; it has no slider, so a colour is one choice. Picking a colour with a strength saved at 0 brings back 35%. Maps to `0.00–0.30` (`MAX_TINT_ALPHA = 0.30`), composited over the black dimming layer using Porter-Duff `source-over` premultiplied ARGB math.
+- **Never too dark**: white keeps at least **55%** of the screen's full brightness (`LEAST_BRIGHT = 0.55`), so everything stays readable. The school's computers log out a session whose screen is too dark, and this stays above that. The tint and Night Light count too: the more Night Light already takes, the less each step of the slider dims, so its end is always the darkest there is. A screen that's darker than that by itself isn't dimmed. The window follows the same rule, but for the moment it takes over or hands back, when both can show for a frame, and on Wayland, where it can't see Night Light.
+- **Levels saved before** (`eye_dim_level`, when the slider went on to 75%) are carried over so the screen looks the same; 60% and up become 100%.
 
 ### Quick Controls
-- **Eyes page** (`Tab::Eyes`, [`src/app/view/eyes.rs`](../src/app/view/eyes.rs)): one dial. Turn its ring from the sun to the moon to dim the screen, all the way back to turn dimming off; an arrow key turns it by 5% while the pointer is on it. Its light takes the colour picked in the gap under it, as strongly as **Strength** says. Pointing at the ring shows how much is dimmed. **Screen** and **Breaks**, on its sides, each have a switch and show their controls only while it's on. **How it works** opens the 20-20-20 rule (`Modal::EyeRuleInfo`, `ask_eyes`).
+- **Eyes page** (`Tab::Eyes`, [`src/app/view/eyes.rs`](../src/app/view/eyes.rs)): a card of light, and a line about breaks under it. The whole card is the slider, as the island's pill is: press anywhere on it and slide right to dim more, all the way back to turn dimming off. Taken by its handle it doesn't jump, and an arrow key slides it by 5% while the pointer is on it. Its light takes the colour that's picked: the button in its corner has that colour's name, and shows all six when pressed. **How it works** opens the 20-20-20 rule (`Modal::EyeRuleInfo`, `ask_eyes`), and says that the top bar can be slid too, when it can.
 - **Home screen strip** ([`src/app/view/home/mod.rs`](../src/app/view/home/mod.rs)): Live dimming slider and On/Off toggle directly on the Home dashboard, with a click-through link to the full Eyes page.
 
 ### On the island
@@ -46,7 +46,7 @@ The [island](log-time.md#the-island)'s pill shows Eyes and controls it ([`src/ap
 - **While the screen is dimmed** the pill's glass is lit in the tint's colour, more the darker it is. **While breaks are on** a thin line under the time fills until the next one.
 - **Rest the pointer on the time** for a moment, on the top bar, and the hours turn into **Dim 40%** and **Break 12m**. Press there and slide left or right to dim less or more; slid down to nothing it's off, and it remembers the level. The wheel changes it by 5%. A click on **Dim** or **Break** turns that on or off. Move away and the hours are back.
 - **A click on the time** still opens the Today card. Tints and how often breaks come stay on the Eyes page.
-- **So people know**: the first time dimming or breaks is on, the pill says **Point at the time to dim** once, then turns into the slider by itself for a few seconds (`eye_slider_seen` in `settings.ini`; not for someone who slid it already). **Show me**, under the dial on the Eyes page, plays it again. Both only while the island is on the top bar.
+- **So people know**: the first time dimming or breaks is on, the pill says **Point at the time to dim** once, then turns into the slider by itself for a few seconds (`eye_slider_seen` in `settings.ini`; not for someone who slid it already). Only while the island is on the top bar. **How it works** on the Eyes page says it too.
 - Off the top bar the pill shows the light and the line (under its hours) but has no slider: it's dragged to be moved.
 
 ---
@@ -65,7 +65,7 @@ Every **20 minutes** (configurable to **20**, **30**, or **40 min**), look away 
   - Falls back to `notify-send` if spawning the popup fails.
 - **Lock-aware auto-pause**: Reuses Sauron's `Log time` screen-lock state (`currently_locked`). Locking your workstation pauses the countdown; staying locked for 20+ seconds automatically resets the timer on unlock.
 - **Time away counts only when the screen is locked**: leaving the keyboard and mouse alone doesn't stop the countdown, since reading or watching still strains the eyes. Lock the screen when you walk away.
-- **On the Eyes page**: a thin ring inside the dial fills as the countdown goes, with the time left in the middle; during the break only that ring stays, full and still (the break's own window counts the 20 seconds). **20 min**, **30** and **40** pick how often, **Take a break now** starts one (with breaks off too), and **Put it off** sets when the next one comes. Putting it off while the note before a break is up is kept when that note closes.
+- **On the Eyes page**: one line has the time left, a ring that fills as the countdown goes, and the switch. It lights up when a break is near, and during it (the break's own window counts the 20 seconds); the card above goes quiet until it ends. Press the line for the rest: **20 min**, **30** and **40** pick how often, **Take a break now** starts one (with breaks off too), and **Put it off** sets when the next one comes. Putting it off while the note before a break is up is kept when that note closes.
 
 ---
 
@@ -93,8 +93,8 @@ All Eyes Comfort preferences are saved atomically in `~/.config/sauron/settings.
 | [`src/app/update/eyes.rs`](../src/app/update/eyes.rs) | `EyesState`, dimming/tint/timer message handlers, and break popup lifecycle |
 | [`src/app/desktop_clock/eyes.rs`](../src/app/desktop_clock/eyes.rs), [`paint/eyes.rs`](../src/app/desktop_clock/paint/eyes.rs) | Eyes on the island's pill: what the pointer does there and how it moves, and its drawing |
 | [`src/app/desktop_clock/tools.rs`](../src/app/desktop_clock/tools.rs) | The 30-second warning in the island, when the island can be seen |
-| [`src/app/view/eyes.rs`](../src/app/view/eyes.rs) | The Eyes page: its words and controls, and how the dial should look now |
-| [`src/app/view/dial.rs`](../src/app/view/dial.rs) | Draws the dial, and lets its ring be turned |
-| [`src/app/dial.rs`](../src/app/dial.rs) | The dial's soft light, kept while the page is open, and its half-second moves |
+| [`src/app/view/eyes.rs`](../src/app/view/eyes.rs) | The Eyes page: its words and controls, and how it should look now |
+| [`src/app/view/slide.rs`](../src/app/view/slide.rs) | Draws the card of light, and lets it be slid |
+| [`src/app/settle.rs`](../src/app/settle.rs) | How the page looks at one moment, and its half-second moves |
 | [`src/app/view/home/mod.rs`](../src/app/view/home/mod.rs) | Home dashboard quick Eyes Comfort strip with live dimming slider and toggle |
 | [`src/config/parse.rs`](../src/config/parse.rs), [`src/config/serialize.rs`](../src/config/serialize.rs) | INI parsing, clamping, and serialization for `eye_*` settings |

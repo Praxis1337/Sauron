@@ -19,6 +19,9 @@ pub const LEAST_BRIGHT: f64 = 0.55;
 /// The dimming to turn on when there's none to come back to.
 pub const DIM_AT_FIRST: u8 = 40;
 
+/// How strong a colour is until it's changed.
+pub const TINT_AT_FIRST: u8 = 35;
+
 /// Maximum effective opacity contributed by the black dimming coat alone:
 /// all the way down to [`LEAST_BRIGHT`].
 pub const MAX_DIM_ALPHA: f32 = 0.45;
@@ -133,7 +136,7 @@ impl Default for EyeComfortConfig {
             dim_enabled: false,
             dim_level: DIM_AT_FIRST,
             tint: EyeTint::default(),
-            tint_strength: 35,
+            tint_strength: TINT_AT_FIRST,
             reminder_enabled: false,
             interval_mins: 20,
         }
@@ -195,7 +198,7 @@ fn brightness([r, g, b]: [f64; 3]) -> f64 {
 
 /// The coat `argb`, thinner if need be: a screen whose white is `white`
 /// before it (Night Light takes some of it) stays at [`LEAST_BRIGHT`]. The
-/// more was taken already, the less each step of the dial dims, so its end is
+/// more was taken already, the less each step of the slider dims, so its end is
 /// always the darkest there is. Nothing is left of it on a screen that's
 /// darker than that by itself.
 fn bright_enough(white: [f64; 3], argb: u32) -> u32 {
@@ -221,7 +224,7 @@ fn bright_enough(white: [f64; 3], argb: u32) -> u32 {
     ((alpha as u32) << 24) | (r << 16) | (g << 8) | b
 }
 
-/// A level saved when the dial went on to 75% black, for the dial that ends
+/// A level saved when the slider went on to 75% black, for the one that ends
 /// at [`LEAST_BRIGHT`]: the screen looks the same, or as dark as it now gets.
 pub fn level_from_before(level: u8) -> u8 {
     ((u32::from(level) * 5 + 1) / 3).min(100) as u8
@@ -432,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dial_ends_where_60_was_and_saved_levels_look_the_same() {
+    fn the_slider_ends_where_60_was_and_saved_levels_look_the_same() {
         let black = |level: f32, most: f32| level / 100. * most;
         for old in 0..=60 {
             let now = f32::from(level_from_before(old));

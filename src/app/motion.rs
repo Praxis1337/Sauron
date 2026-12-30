@@ -109,7 +109,7 @@ impl App {
                 && (self.tab_changed.elapsed() < Duration::from_millis(950)
                     || self.logtime.week_changed_at.elapsed() < Duration::from_millis(660)))
             || self.logtime.view_changed_at.elapsed() < Duration::from_millis(360)
-            || (self.tab == Tab::Eyes && self.eyes.dial.moving())
+            || (self.tab == Tab::Eyes && self.eyes.looks.moving())
             || self
                 .feed
                 .front()

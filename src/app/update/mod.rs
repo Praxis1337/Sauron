@@ -60,7 +60,7 @@ impl App {
         self.follow_vault_lights(Instant::now());
         if !frame {
             self.follow_vault_side(Instant::now());
-            self.follow_dial(Instant::now());
+            self.follow_eyes(Instant::now());
         }
         self.sync_news();
         super::view::set_calm(self.calm());
@@ -667,14 +667,14 @@ impl App {
             | Msg::EyeLetGo
             | Msg::EyeLater(..)
             | Msg::EyeTint(..)
-            | Msg::EyeTintStrength(..)
+            | Msg::EyeMore(..)
+            | Msg::EyeColours(..)
             | Msg::EyeReminderToggle(..)
             | Msg::EyeInterval(..)
             | Msg::EyePostpone(..)
             | Msg::EyeTakeBreakNow
             | Msg::EyeBreakClosed(..)
             | Msg::EyeWarningClosed(..)
-            | Msg::EyeShowSlider
             | Msg::EyeShowInfo => return self.handle_eyes(msg),
             Msg::Flow(m) => return self.handle_focus(m),
             Msg::HomeCustomize(..)

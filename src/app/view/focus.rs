@@ -111,7 +111,7 @@ impl canvas::Program<Msg> for Ring {
     }
 }
 
-fn ring<'a>(frac: f32, color: Color, k: Colors, size: f32, width: f32) -> El<'a> {
+pub(super) fn ring<'a>(frac: f32, color: Color, k: Colors, size: f32, width: f32) -> El<'a> {
     clean_canvas(
         canvas(Ring {
             frac,

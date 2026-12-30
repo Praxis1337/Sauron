@@ -96,6 +96,12 @@ impl App {
                 self.c.eye_comfort.interval_mins
             ),
         )
+        // Only where the pill can be slid.
+        .more(if self.pill_slides() {
+            &["You can dim from the top bar, too: point at the time, then slide."]
+        } else {
+            &[]
+        })
         .more(&[
             "Far away is about 6 metres, or out of the window. Blink slowly a few times.",
             "Locking your screen for 20 seconds or more starts the timer over.",

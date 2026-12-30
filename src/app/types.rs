@@ -553,15 +553,18 @@ pub enum Msg {
     /// Eyes Comfort: toggle dimming coat, adjust dimming/tint, and 20-20-20 reminder.
     EyeDimToggle(bool),
     EyeDimLevel(u8),
-    /// The Eyes page's ring is turned here (the dimming, 0 to 100): it's
+    /// The Eyes page's light is slid here (the dimming, 0 to 100): it's
     /// still held.
     EyePull(u8),
     /// It was let go.
     EyeLetGo,
     /// Eyes: show, or hide, how long to put the break off.
     EyeLater(bool),
+    /// Eyes: show, or hide, what else there is about breaks.
+    EyeMore(bool),
+    /// Eyes: show, or hide, the colours to choose from.
+    EyeColours(bool),
     EyeTint(sauron::eye_comfort::EyeTint),
-    EyeTintStrength(u8),
     EyeReminderToggle(bool),
     EyeInterval(u16),
     EyePostpone(u16),
@@ -570,8 +573,6 @@ pub enum Msg {
     /// The note shown 30 seconds before a break closed.
     EyeWarningClosed(Result<crate::eye_popup::WarningChoice, String>),
     EyeShowInfo,
-    /// Have the island's pill show that it dims the screen.
-    EyeShowSlider,
 }
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
