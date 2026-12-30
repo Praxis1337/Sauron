@@ -35,10 +35,12 @@ use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-/// The screen's size and what's on top are looked at this often anyway.
+/// While nothing is dimmed, a table of ours that comes back is looked for this
+/// often.
 const CHECK: Duration = Duration::from_secs(2);
-/// The colour tables are looked at this often while they dim the screen: if
-/// something else changes them, it's bright until then.
+/// While the screen is dimmed, its colour tables, its size and what's on top
+/// are looked at this often: if something else changes the tables, it's
+/// brighter, or under the window darker, until then.
 const LOOK: Duration = Duration::from_millis(500);
 /// How long they have to stay unchanged before they dim the screen again.
 /// Night Light takes a step a minute.
@@ -203,6 +205,8 @@ struct X11Overlay {
     root: u32,
     win: u32,
     cmap: u32,
+    /// Its colour.
+    argb: u32,
     mapped: bool,
     raises: Raises,
     width: u16,
@@ -331,6 +335,7 @@ impl X11Overlay {
             root,
             win,
             cmap,
+            argb: initial_argb,
             mapped: false,
             raises: Raises::new(Instant::now()),
             width,
@@ -339,6 +344,7 @@ impl X11Overlay {
     }
 
     fn apply(&mut self, argb: u32) {
+        self.argb = argb;
         let aux = ChangeWindowAttributesAux::new().background_pixel(argb);
         let _ = self.conn.change_window_attributes(self.win, &aux);
         if !self.mapped {
@@ -518,6 +524,8 @@ fn overlay_worker(rx: Receiver<OverlayCmd>, mut woken: UnixStream) {
                     gamma = gamma.off();
                     overview = None;
                     window = false;
+                    // Turned on again, it starts over with the tables.
+                    (window_until, quiet, took_over) = (None, QUIET, None);
                     fresh = false;
                 }
                 Some(argb) if overlay.is_none() => {
@@ -545,7 +553,7 @@ fn overlay_worker(rx: Receiver<OverlayCmd>, mut woken: UnixStream) {
                 fresh = false;
                 next_step = now + STEP;
                 if window {
-                    ov.apply(argb);
+                    ov.apply(gamma.for_window(&ov.conn, ov.root, argb));
                 }
             }
             if look {
@@ -558,7 +566,7 @@ fn overlay_worker(rx: Receiver<OverlayCmd>, mut woken: UnixStream) {
                 }
                 let wanted = !gamma.usable() || window_until.is_some_and(|until| now < until);
                 if wanted && !window {
-                    ov.apply(argb);
+                    ov.apply(gamma.for_window(&ov.conn, ov.root, argb));
                     // It wasn't kept to the screen's size while hidden.
                     ov.sync_screen_geometry();
                     gamma.undo(&ov.conn);
@@ -581,7 +589,14 @@ fn overlay_worker(rx: Receiver<OverlayCmd>, mut woken: UnixStream) {
                 } else if moved && open {
                     gamma.refresh(&ov.conn, ov.root, argb, true);
                 }
-                next_check = now + if window { CHECK } else { LOOK };
+                if window {
+                    // Night Light took more, or less, since.
+                    let now_right = gamma.for_window(&ov.conn, ov.root, argb);
+                    if now_right != ov.argb {
+                        ov.apply(now_right);
+                    }
+                }
+                next_check = now + LOOK;
             }
         } else if now >= next_check {
             next_check = now + CHECK;

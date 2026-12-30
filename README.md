@@ -171,7 +171,7 @@ Nothing is encrypted, dimmed or shared until you ask for it:
 - **Phone unlock is the safe shortcut:** Only your phone can release the key. Face unlock keeps a copy of your vault password in the desktop keyring, so we recommend the phone.
 - **Receiving is off until you turn it on:** Share has a fresh 6-digit code, and turns receiving off after 15 minutes without use.
 - **Your notes are plain files:** Tasks live in `Tasks.md` and each note is a `.md` file, so an Obsidian vault can hold them.
-- **You can't get stuck in the dark:** Dimming stops at 78% and disappears if Sauron closes, even in GNOME's app list.
+- **You can't get stuck in the dark:** White keeps at least 55% of its brightness, and the dimming disappears if Sauron closes, even in GNOME's app list.
 - **Less motion:** Turn animations off in GNOME's settings and Sauron stops sliding and fading too.
 
 **Where your data lives:**

@@ -486,11 +486,21 @@ fn unit_eye_comfort_settings_default_clamp_and_roundtrip() {
     assert_eq!(loaded.eye_comfort, cfg.eye_comfort);
 
     // Out-of-range values clamp cleanly.
-    let raw = b"[Settings]\neye_dim_level=250\neye_tint_strength=200\neye_interval_mins=99\n";
+    let raw = b"[Settings]\neye_dim=250\neye_tint_strength=200\neye_interval_mins=99\n";
     let clamped = Config::parse_ini_bytes(raw).unwrap();
     assert_eq!(clamped.eye_comfort.dim_level, 100);
     assert_eq!(clamped.eye_comfort.tint_strength, 100);
     assert_eq!(clamped.eye_comfort.interval_mins, 40);
+
+    // A level from when the dial went on to darker looks the same, once.
+    let old = Config::parse_ini_bytes(b"[Settings]\neye_dim_level=30\n").unwrap();
+    assert_eq!(old.eye_comfort.dim_level, 50);
+    let saved = old.serialize_ini_bytes().unwrap();
+    let again = Config::parse_ini_bytes(&saved).unwrap();
+    assert_eq!(again.eye_comfort.dim_level, 50);
+    let both = b"[Settings]\neye_dim=20\neye_dim_level=90\n";
+    let both = Config::parse_ini_bytes(both).unwrap();
+    assert_eq!(both.eye_comfort.dim_level, 20);
 }
 
 #[test]

@@ -11,15 +11,17 @@ pub mod overlay;
 
 use std::time::{Duration, Instant};
 
-/// Hard maximum effective opacity for the combined dim + tint coat.
-/// Keeps the desktop readable even if both sliders are at 100%.
-pub const MAX_COMBINED_ALPHA: f32 = 0.78;
+/// White is never dimmed below this share of the screen's full brightness,
+/// the tint and Night Light counted in. The school's computers log out a
+/// session whose screen is too dark, and everything stays readable.
+pub const LEAST_BRIGHT: f64 = 0.55;
 
 /// The dimming to turn on when there's none to come back to.
-pub const DIM_AT_FIRST: u8 = 25;
+pub const DIM_AT_FIRST: u8 = 40;
 
-/// Maximum effective opacity contributed by the black dimming coat alone.
-pub const MAX_DIM_ALPHA: f32 = 0.75;
+/// Maximum effective opacity contributed by the black dimming coat alone:
+/// all the way down to [`LEAST_BRIGHT`].
+pub const MAX_DIM_ALPHA: f32 = 0.45;
 
 /// Maximum effective opacity contributed by the color tint coat alone.
 pub const MAX_TINT_ALPHA: f32 = 0.30;
@@ -150,8 +152,7 @@ impl EyeComfortConfig {
     /// overlay, or `None` when disabled / transparent.
     ///
     /// Blends the tint layer over the black dimming layer using Porter-Duff
-    /// `source-over` compositing, then clamps total alpha to
-    /// [`MAX_COMBINED_ALPHA`] so the screen never becomes unreadable.
+    /// `source-over` compositing, then keeps white at [`LEAST_BRIGHT`].
     pub fn overlay_argb(&self) -> Option<u32> {
         if !self.dim_enabled {
             return None;
@@ -166,24 +167,16 @@ impl EyeComfortConfig {
         if raw_a < 0.004 {
             return None;
         }
-        let clamped_a = raw_a.min(MAX_COMBINED_ALPHA);
-        let scale = if raw_a > MAX_COMBINED_ALPHA {
-            MAX_COMBINED_ALPHA / raw_a
-        } else {
-            1.0
-        };
         // Black dimming contributes (0, 0, 0) to premultiplied RGB; only the
         // tint contributes non-zero color channels.
         let (tr, tg, tb) = self.tint.rgb();
-        let eff_tint_a = tint_a * scale;
-        let a_u8 = (clamped_a * 255.0).round().clamp(0.0, 255.0) as u32;
-        let r_pre = ((tr as f32) * eff_tint_a).round().clamp(0.0, a_u8 as f32) as u32;
-        let g_pre = ((tg as f32) * eff_tint_a).round().clamp(0.0, a_u8 as f32) as u32;
-        let b_pre = ((tb as f32) * eff_tint_a).round().clamp(0.0, a_u8 as f32) as u32;
-        Some((a_u8 << 24) | (r_pre << 16) | (g_pre << 8) | b_pre)
+        let a_u8 = (raw_a * 255.0).round().clamp(0.0, 255.0) as u32;
+        let pre = |c: u8| (f32::from(c) * tint_a).round().clamp(0.0, a_u8 as f32) as u32;
+        let argb = (a_u8 << 24) | (pre(tr) << 16) | (pre(tg) << 8) | pre(tb);
+        Some(bright_enough([1.; 3], argb))
     }
 
-    /// Effective total screen coat opacity as a whole percentage (`0..=78`).
+    /// Effective total screen coat opacity as a whole percentage (`0..=60`).
     pub fn effective_opacity_pct(&self) -> u8 {
         match self.overlay_argb() {
             Some(argb) => {
@@ -193,6 +186,45 @@ impl EyeComfortConfig {
             None => 0,
         }
     }
+}
+
+/// How bright a colour looks, each part from 0 to 1.
+fn brightness([r, g, b]: [f64; 3]) -> f64 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// The coat `argb`, thinner if need be: a screen whose white is `white`
+/// before it (Night Light takes some of it) stays at [`LEAST_BRIGHT`]. The
+/// more was taken already, the less each step of the dial dims, so its end is
+/// always the darkest there is. Nothing is left of it on a screen that's
+/// darker than that by itself.
+fn bright_enough(white: [f64; 3], argb: u32) -> u32 {
+    let part = |shift: u32| f64::from((argb >> shift) & 0xff);
+    let (alpha, tint) = (part(24), [part(16), part(8), part(0)]);
+    let whole = brightness(white);
+    if whole <= LEAST_BRIGHT {
+        return 0;
+    }
+    let spare = whole - LEAST_BRIGHT;
+    let taken = brightness([0, 1, 2].map(|i| white[i] * (alpha - tint[i]) / 255.));
+    let mut share = spare / (whole * (1. - LEAST_BRIGHT));
+    // A tint can take more than black does, of colours Night Light left.
+    if taken > 0. {
+        share = share.min(spare / taken);
+    }
+    if share >= 1. {
+        return argb;
+    }
+    // Rounded to the brighter side.
+    let alpha = (alpha * share).floor();
+    let [r, g, b] = tint.map(|c| (c * share).ceil().min(alpha) as u32);
+    ((alpha as u32) << 24) | (r << 16) | (g << 8) | b
+}
+
+/// A level saved when the dial went on to 75% black, for the dial that ends
+/// at [`LEAST_BRIGHT`]: the screen looks the same, or as dark as it now gets.
+pub fn level_from_before(level: u8) -> u8 {
+    ((u32::from(level) * 5 + 1) / 3).min(100) as u8
 }
 
 /// Normalize an interval in minutes to the nearest supported option (`20`, `30`, `40`).
@@ -356,28 +388,61 @@ mod tests {
     use super::*;
 
     #[test]
-    fn overlay_respects_hard_readability_safety_cap() {
-        let cfg = EyeComfortConfig {
-            dim_enabled: true,
-            dim_level: 100,
-            tint: EyeTint::WarmAmber,
-            tint_strength: 100,
-            reminder_enabled: false,
-            interval_mins: 20,
-        };
-        let argb = cfg.overlay_argb().expect("overlay should be active");
-        let a = ((argb >> 24) & 0xff) as f32 / 255.0;
-        let r = (argb >> 16) & 0xff;
-        let g = (argb >> 8) & 0xff;
-        let b = argb & 0xff;
-        assert!(
-            a <= MAX_COMBINED_ALPHA + 0.005,
-            "combined alpha {a} exceeded safety cap {MAX_COMBINED_ALPHA}"
-        );
-        // Premultiplied invariant: no channel may exceed alpha.
-        let a_u8 = (argb >> 24) & 0xff;
-        assert!(r <= a_u8 && g <= a_u8 && b <= a_u8);
-        assert!(r > b, "WarmAmber should remain warm (r > b)");
+    fn white_stays_bright_enough_whatever_is_chosen() {
+        // No Night Light, a warm one, its warmest, and a screen it's too
+        // dark on already.
+        let whites = [[1.; 3], [1., 0.714, 0.418], [1., 0.42, 0.], [0.5; 3]];
+        for (n, white) in whites.into_iter().enumerate() {
+            let whole = brightness(white);
+            for tint in EyeTint::ALL {
+                for strength in [0, 1, 35, 100] {
+                    let mut last = f64::MAX;
+                    for level in 0..=100 {
+                        let cfg = EyeComfortConfig {
+                            dim_enabled: true,
+                            dim_level: level,
+                            tint,
+                            tint_strength: strength,
+                            ..Default::default()
+                        };
+                        let Some(argb) = cfg.overlay_argb() else {
+                            continue;
+                        };
+                        let argb = bright_enough(white, argb);
+                        let part = |shift: u32| f64::from((argb >> shift) & 0xff) / 255.;
+                        let a = part(24);
+                        let tints = [part(16), part(8), part(0)];
+                        assert!(tints.iter().all(|c| *c <= a), "premultiplied");
+                        let left = brightness([0, 1, 2].map(|i| white[i] * (1. - a + tints[i])));
+                        let what = format!("{n} {tint:?} {strength} at {level}: {left}");
+                        assert!(left >= LEAST_BRIGHT.min(whole) - 1e-9, "{what}");
+                        // Turning it further never brightens the screen, but
+                        // for the rounding.
+                        assert!(left <= last + 0.009, "{what} after {last}");
+                        last = left;
+                    }
+                    // Its end is the darkest there is, but for a tint that
+                    // gives light.
+                    if tint == EyeTint::Neutral && whole > LEAST_BRIGHT {
+                        assert!(last < LEAST_BRIGHT + 0.005, "{n}: {last}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_dial_ends_where_60_was_and_saved_levels_look_the_same() {
+        let black = |level: f32, most: f32| level / 100. * most;
+        for old in 0..=60 {
+            let now = f32::from(level_from_before(old));
+            assert!((black(now, MAX_DIM_ALPHA) - black(f32::from(old), 0.75)).abs() < 0.004);
+        }
+        for old in 60..=100 {
+            assert_eq!(level_from_before(old), 100);
+        }
+        assert_eq!((level_from_before(0), level_from_before(1)), (0, 2));
+        assert_eq!(level_from_before(u8::MAX), 100);
     }
 
     #[test]

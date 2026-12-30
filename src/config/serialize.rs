@@ -126,7 +126,7 @@ impl Config {
             let _ = writeln!(out, "sidebar_seen={}", self.ui.sidebar_seen.join(","));
         }
         let _ = writeln!(out, "eye_dim_enabled={}", self.eye_comfort.dim_enabled);
-        let _ = writeln!(out, "eye_dim_level={}", self.eye_comfort.dim_level.min(100));
+        let _ = writeln!(out, "eye_dim={}", self.eye_comfort.dim_level.min(100));
         let _ = writeln!(out, "eye_tint={}", self.eye_comfort.tint.as_ini_str());
         let _ = writeln!(
             out,

@@ -69,6 +69,7 @@ impl Config {
         let mut parsed_sidebar_seen: Option<Vec<String>> = None;
         let mut parsed_eye_dim_enabled: Option<bool> = None;
         let mut parsed_eye_dim_level: Option<u8> = None;
+        let mut parsed_eye_dim_before: Option<u8> = None;
         let mut parsed_eye_tint: Option<crate::eye_comfort::EyeTint> = None;
         let mut parsed_eye_tint_strength: Option<u8> = None;
         let mut parsed_eye_reminder_enabled: Option<bool> = None;
@@ -532,12 +533,17 @@ impl Config {
                     }
                     Err(err) => return Err(err),
                 },
-                "eye_dim_level" => {
+                "eye_dim_level" | "eye_dim" => {
                     if let Some(v) = std::str::from_utf8(trim_ascii_bytes(val_bytes))
                         .ok()
                         .and_then(|s| s.parse::<u8>().ok())
                     {
-                        parsed_eye_dim_level = Some(v.min(100));
+                        // The first is from when the dial went on to darker.
+                        if key.as_str() == "eye_dim" {
+                            parsed_eye_dim_level = Some(v.min(100));
+                        } else {
+                            parsed_eye_dim_before = Some(crate::eye_comfort::level_from_before(v));
+                        }
                     }
                 }
                 "eye_tint" => {
@@ -766,7 +772,7 @@ impl Config {
         if let Some(v) = parsed_eye_dim_enabled {
             cfg.eye_comfort.dim_enabled = v;
         }
-        if let Some(v) = parsed_eye_dim_level {
+        if let Some(v) = parsed_eye_dim_level.or(parsed_eye_dim_before) {
             cfg.eye_comfort.dim_level = v;
         }
         if let Some(v) = parsed_eye_tint {

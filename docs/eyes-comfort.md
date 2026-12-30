@@ -25,7 +25,7 @@ In a Wayland session, without the helper, on a screen without colour tables, and
 - **Automatic cleanup**: the window belongs to Sauron's own X11 connection, so closing or crashing Sauron destroys it at once.
 
 ### Dimming, Tints & Safety Cap (`src/eye_comfort/mod.rs`)
-- **Dimming intensity (`0–100%` slider)**: Maps linearly to `0.00–0.75` (`MAX_DIM_ALPHA = 0.75`) black dimming opacity for comfortable late-night sessions.
+- **Dimming intensity (`0–100%` slider)**: Maps linearly to `0.00–0.45` (`MAX_DIM_ALPHA = 0.45`) black dimming opacity.
 - **Color tint presets**:
   - **Neutral** (pure black dim, no color shift)
   - **Warm** (`#FFB347`) — gentle yellowish warmth
@@ -34,7 +34,8 @@ In a Wayland session, without the helper, on a screen without colour tables, and
   - **Soft sage** (`#5CB874`) — calm green tint
   - **Rose** (`#C06C84`) — gentle rose tint
 - **Tint warmth / strength (`0–100%` slider)**: Maps to `0.00–0.30` (`MAX_TINT_ALPHA = 0.30`), composited over the black dimming layer using Porter-Duff `source-over` premultiplied ARGB math.
-- **Hard readability safety cap**: Total combined overlay opacity is strictly clamped to **`≤ 78%`** (`MAX_COMBINED_ALPHA = 0.78`), guaranteeing text and UI remain readable even if both sliders are at 100%.
+- **Never too dark**: white keeps at least **55%** of the screen's full brightness (`LEAST_BRIGHT = 0.55`), so everything stays readable. The school's computers log out a session whose screen is too dark, and this stays above that. The tint and Night Light count too: the more Night Light already takes, the less each step of the dial dims, so the end of the dial is always the darkest there is. A screen that's darker than that by itself isn't dimmed. The window follows the same rule, but for the moment it takes over or hands back, when both can show for a frame, and on Wayland, where it can't see Night Light.
+- **Levels saved before** (`eye_dim_level`, when the dial went on to 75%) are carried over so the screen looks the same; 60% and up become 100%.
 
 ### Quick Controls
 - **Eyes page** (`Tab::Eyes`, [`src/app/view/eyes.rs`](../src/app/view/eyes.rs)): one dial. Turn its ring from the sun to the moon to dim the screen, all the way back to turn dimming off; an arrow key turns it by 5% while the pointer is on it. Its light takes the colour picked in the gap under it, as strongly as **Strength** says. Pointing at the ring shows how much is dimmed. **Screen** and **Breaks**, on its sides, each have a switch and show their controls only while it's on. **How it works** opens the 20-20-20 rule (`Modal::EyeRuleInfo`, `ask_eyes`).
@@ -72,7 +73,7 @@ Every **20 minutes** (configurable to **20**, **30**, or **40 min**), look away 
 
 All Eyes Comfort preferences are saved atomically in `~/.config/sauron/settings.ini`:
 - `eye_dim_enabled` (`bool`, default `false`)
-- `eye_dim_level` (`0..=100`, default `25`)
+- `eye_dim` (`0..=100`, default `40`)
 - `eye_tint` (`neutral` | `warm_amber` | `candle` | `cool_blue` | `soft_sage` | `muted_rose`, default `neutral`; a saved tint is kept)
 - `eye_tint_strength` (`0..=100`, default `35`)
 - `eye_reminder_enabled` (`bool`, default `false`)
@@ -84,7 +85,7 @@ All Eyes Comfort preferences are saved atomically in `~/.config/sauron/settings.
 
 | File | Responsibility |
 | --- | --- |
-| [`src/eye_comfort/mod.rs`](../src/eye_comfort/mod.rs) | `EyeTint`, `EyeComfortConfig`, premultiplied ARGB safety clamping (`MAX_DIM_ALPHA`, `MAX_COMBINED_ALPHA`), `BreakTimer` state machine, unit tests |
+| [`src/eye_comfort/mod.rs`](../src/eye_comfort/mod.rs) | `EyeTint`, `EyeComfortConfig`, premultiplied ARGB safety clamping (`MAX_DIM_ALPHA`, `LEAST_BRIGHT`), `BreakTimer` state machine, unit tests |
 | [`src/eye_comfort/overlay.rs`](../src/eye_comfort/overlay.rs) | The thread that dims the screen (`OverlayHandle`), and the click-through 32-bit ARGB window for where the colour tables can't be used |
 | [`src/eye_comfort/gamma.rs`](../src/eye_comfort/gamma.rs) | The dimming through the screen's colour tables, and the helper that puts them back (`--eye-guard`) |
 | [`src/overview.rs`](../src/overview.rs) | Hears GNOME's overview open and close, for the dimming and for the island |

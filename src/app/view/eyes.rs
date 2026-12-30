@@ -175,11 +175,7 @@ impl App {
                 .padding(pad(form.top, 0., 0., 0.))
         };
         let (screen, breaks) = if there > 0.01 {
-            let mut k = k.faded(there);
-            if ec.dim_enabled && ec.dim_level > 60 {
-                // Dimmed this much, what's faint can't be read.
-                k.secondary = k.text;
-            }
+            let k = k.faded(there);
             (
                 Some(self.screen_side(k, &form)),
                 Some(self.breaks_side(k, &form)),
@@ -221,9 +217,6 @@ impl App {
     /// The same from the island's pill, for who doesn't know: a line, and
     /// the pill shows it.
     fn on_the_island(&self, k: Colors) -> El<'static> {
-        let ec = &self.c.eye_comfort;
-        let dark = ec.dim_enabled && ec.dim_level > 60;
-        let ink = if dark { k.text } else { k.secondary };
         // Not again while it's at it, nor while it asks something.
         let at_it = |t: Instant| t.elapsed() < SHOWING;
         let can = self.pill_can_teach() && !self.eyes.taught.is_some_and(at_it);
@@ -232,7 +225,7 @@ impl App {
             label(
                 "In the top bar too: point at the time, then slide.",
                 13,
-                ink
+                k.secondary
             ),
             link(link_ink(k), "Show me", show),
         ]
@@ -462,6 +455,7 @@ mod tests {
     use super::*;
     use crate::glass_card::tests::renderer;
     use iced::advanced::{layout::Limits, widget::Tree};
+    use sauron::eye_comfort::DIM_AT_FIRST;
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -547,7 +541,7 @@ mod tests {
         assert!(!app.c.eye_comfort.dim_enabled && !app.eyes.held);
         // On again by its switch, from nothing: a little.
         let _ = app.update(Msg::EyeDimToggle(true));
-        assert_eq!(app.c.eye_comfort.dim_level, 25);
+        assert_eq!(app.c.eye_comfort.dim_level, DIM_AT_FIRST);
         // A colour changes the ring's light.
         let was = app.dial().light;
         let _ = app.update(Msg::EyeTint(EyeTint::CoolBlue));

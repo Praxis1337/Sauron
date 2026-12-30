@@ -70,6 +70,13 @@ fn coat(before: &[u16], argb: u32) -> Table {
     after
 }
 
+/// `argb`, no darker than a screen that shows `before` may get.
+fn bright_enough(before: &[u16], argb: u32) -> u32 {
+    let size = before.len() / 3;
+    let white = [1, 2, 3].map(|n| f64::from(before[n * size - 1]) / 65535.);
+    super::bright_enough(white, argb)
+}
+
 /// The table of a screen, or none if it has none to change.
 fn read(conn: &RustConnection, crtc: u32) -> Option<Table> {
     let gamma = conn.randr_get_crtc_gamma(crtc).ok()?.reply().ok()?;
@@ -111,6 +118,7 @@ fn screens(conn: &RustConnection, root: u32) -> Option<Vec<u32>> {
 /// so nothing has to be asked first when it has to be quick.
 struct Screen {
     crtc: u32,
+    /// The colour it's to be dimmed with, no darker than it may get.
     argb: u32,
     before: Table,
     /// What dims it.
@@ -122,6 +130,7 @@ struct Screen {
 
 impl Screen {
     fn new(crtc: u32, argb: u32, before: Table) -> Self {
+        let argb = bright_enough(&before, argb);
         Self {
             crtc,
             argb,
@@ -129,6 +138,11 @@ impl Screen {
             before,
             shown: None,
         }
+    }
+
+    fn level(&mut self, argb: u32) {
+        self.argb = bright_enough(&self.before, argb);
+        self.asked = coat(&self.before, self.argb);
     }
 
     /// What its table is, unless something else changed it.
@@ -211,6 +225,10 @@ fn stands_for<'a>(origins: &'a [Origin], crtc: u32, now: &[u16]) -> Option<&'a T
 
 /// Remember that `ours` stands for `before`. False if that was known.
 fn remember(origins: &mut Vec<Origin>, crtc: u32, before: &Table, ours: &[u16]) -> bool {
+    // A screen that's too dark to dim: there's nothing to put back.
+    if before == ours {
+        return false;
+    }
     let mark = mark(ours);
     let known = origins
         .iter()
@@ -339,10 +357,11 @@ impl Gamma {
             };
             let known = self.screens.iter().position(|s| s.crtc == crtc);
             match known.map(|i| &mut self.screens[i]) {
-                Some(s) if *s.expected() == now && s.argb == argb => continue,
                 Some(s) if *s.expected() == now => {
-                    s.argb = argb;
-                    s.asked = coat(&s.before, argb);
+                    if s.argb == bright_enough(&s.before, argb) {
+                        continue;
+                    }
+                    s.level(argb);
                 }
                 known => {
                     moved |= known.is_some();
@@ -480,6 +499,25 @@ impl Gamma {
                 _ => (),
             }
         }
+    }
+
+    /// The colour for the window, which dims every screen: no darker than any
+    /// of them may get.
+    pub(super) fn for_window(&self, conn: &RustConnection, root: u32, argb: u32) -> u32 {
+        let each = self.screens.iter().map(|s| bright_enough(&s.before, argb));
+        let least = |a: u32, b: u32| if b >> 24 < a >> 24 { b } else { a };
+        if let Some(argb) = each.reduce(least) {
+            return argb;
+        }
+        // There the tables hold nothing real.
+        if crate::desktop::on_wayland() {
+            return argb;
+        }
+        // They aren't used: they're only looked at.
+        let each = screens(conn, root).unwrap_or_default().into_iter();
+        let tables = each.filter_map(|crtc| read(conn, crtc));
+        let each = tables.map(|before| bright_enough(&before, argb));
+        each.reduce(least).unwrap_or(argb)
     }
 
     pub(super) fn dimming(&self) -> bool {
@@ -881,9 +919,43 @@ mod tests {
 
     #[test]
     fn a_screen_is_as_it_was_until_it_is_dimmed() {
-        let mut screen = Screen::new(62, HALF_BLACK, straight(256));
+        let quarter = 0x4000_0000;
+        let mut screen = Screen::new(62, quarter, straight(256));
         assert_eq!(*screen.expected(), straight(256));
-        screen.shown = Some((HALF_BLACK, screen.asked.clone()));
-        assert_eq!(*screen.expected(), coat(&straight(256), HALF_BLACK));
+        screen.shown = Some((quarter, screen.asked.clone()));
+        assert_eq!(*screen.expected(), coat(&straight(256), quarter));
+    }
+
+    #[test]
+    fn a_screen_never_gets_darker_than_it_may() {
+        // White, 0 to 1.
+        let white = |table: &[u16]| {
+            let of = |n: usize| f64::from(table[n * table.len() / 3 - 1]) / 65535.;
+            0.2126 * of(1) + 0.7152 * of(2) + 0.0722 * of(3)
+        };
+        // Alone, then under Night Light at 2958 K, then too dark already.
+        for (parts, may) in [
+            ([1., 1., 1.], true),
+            ([1., 0.714, 0.418], true),
+            ([0.5, 0.5, 0.5], false),
+        ] {
+            let mut before = straight(1024);
+            for (i, v) in before.iter_mut().enumerate() {
+                *v = (f64::from(*v) * parts[i / 1024]) as u16;
+            }
+            let mut screen = Screen::new(62, 0xFF00_0000, before.clone());
+            if may {
+                assert!((0.55..0.555).contains(&white(&screen.asked)), "{parts:?}");
+            } else {
+                assert_eq!(screen.asked, before);
+            }
+            // A little stays a little, and less under Night Light.
+            screen.level(0x2000_0000);
+            assert!(screen.argb >> 24 <= 0x20);
+            assert_eq!(screen.argb >> 24 == 0x20, parts == [1.; 3]);
+        }
+        // Then there's nothing of ours to know again.
+        let dark = straight(256);
+        assert!(!remember(&mut Vec::new(), 62, &dark, &dark));
     }
 }
