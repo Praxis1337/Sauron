@@ -20,7 +20,7 @@ const SMALLEST: Size = Size::new(780., 520.);
 
 /// The window kept from one frame to the next, as iced keeps it: only its
 /// widgets' state is, the view is built anew each time.
-struct Win {
+pub(super) struct Win {
     tree: Tree,
     renderer: iced::Renderer,
     size: Size,
@@ -28,7 +28,7 @@ struct Win {
 }
 
 impl Win {
-    fn new(app: &mut App, size: Size) -> Self {
+    pub(super) fn new(app: &mut App, size: Size) -> Self {
         app.window_size = size;
         let tree = Tree::new(app.render());
         Self {
@@ -39,7 +39,7 @@ impl Win {
         }
     }
 
-    fn operate(&mut self, app: &App, op: &mut dyn Operation) {
+    pub(super) fn operate(&mut self, app: &App, op: &mut dyn Operation) {
         let mut view = app.render();
         self.tree.diff(&view);
         let node = lay_out(&mut view, &mut self.tree, &self.renderer, self.size);
@@ -48,7 +48,7 @@ impl Win {
     }
 
     /// One event, and what it says told to the app in that order, as iced does.
-    fn event(&mut self, app: &mut App, event: iced::Event) -> Vec<String> {
+    pub(super) fn event(&mut self, app: &mut App, event: iced::Event) -> Vec<String> {
         let mut said = Vec::new();
         {
             let mut view = app.render();
@@ -73,25 +73,25 @@ impl Win {
         names
     }
 
-    fn point(&mut self, app: &mut App, x: f32, y: f32) -> Vec<String> {
+    pub(super) fn point(&mut self, app: &mut App, x: f32, y: f32) -> Vec<String> {
         let position = Point::new(x, y);
         self.at = Cursor::Available(position);
         self.event(app, iced::Event::Mouse(Mouse::CursorMoved { position }))
     }
 
-    fn click(&mut self, app: &mut App, x: f32, y: f32) {
+    pub(super) fn click(&mut self, app: &mut App, x: f32, y: f32) {
         self.point(app, x, y);
         self.event(app, iced::Event::Mouse(Mouse::ButtonPressed(Button::Left)));
         self.event(app, iced::Event::Mouse(Mouse::ButtonReleased(Button::Left)));
     }
 
-    fn wheel(&mut self, app: &mut App, x: f32, y: f32, clicks: f32) {
+    pub(super) fn wheel(&mut self, app: &mut App, x: f32, y: f32, clicks: f32) {
         self.point(app, x, y);
         let delta = ScrollDelta::Lines { x: 0., y: -clicks };
         self.event(app, iced::Event::Mouse(Mouse::WheelScrolled { delta }));
     }
 
-    fn type_key(&mut self, app: &mut App, c: &str) -> Vec<String> {
+    pub(super) fn type_key(&mut self, app: &mut App, c: &str) -> Vec<String> {
         use iced::keyboard::{key, Event, Key, Location, Modifiers};
         let key = Key::Character(c.into());
         self.event(
@@ -109,7 +109,7 @@ impl Win {
     }
 
     /// Runs what a message asked of the widgets (focus this, scroll there).
-    fn run(&mut self, app: &App, task: iced::Task<Msg>) {
+    pub(super) fn run(&mut self, app: &App, task: iced::Task<Msg>) {
         use futures_util::{FutureExt, StreamExt};
         let Some(mut actions) = iced_runtime::task::into_stream(task) else {
             return;
@@ -121,13 +121,13 @@ impl Win {
         }
     }
 
-    fn tell(&mut self, app: &mut App, msg: Msg) {
+    pub(super) fn tell(&mut self, app: &mut App, msg: Msg) {
         let task = app.update(msg);
         self.run(app, task);
     }
 
     /// How far down everything that scrolls is.
-    fn scrolled(&mut self, app: &App) -> Vec<f32> {
+    pub(super) fn scrolled(&mut self, app: &App) -> Vec<f32> {
         struct Down(Vec<f32>);
         impl Operation for Down {
             fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
@@ -149,7 +149,7 @@ impl Win {
         down.0
     }
 
-    fn focused(&mut self) -> usize {
+    pub(super) fn focused(&mut self) -> usize {
         let fields = text_fields(&mut self.tree);
         fields.iter().filter(|f| f.is_focused()).count()
     }
@@ -512,7 +512,11 @@ fn a_popup_leaves_the_page_where_it_was() {
             Tab::Settings,
             crate::app::types::section::ENCRYPTION,
         ),
-        ("Share", Tab::Share, 0),
+        (
+            "General",
+            Tab::Settings,
+            crate::app::types::section::GENERAL,
+        ),
     ];
     for (n, (name, tab, section)) in pages.into_iter().enumerate() {
         let (mut app, home) = calm_app(&format!("pages-popup-{n}"));
@@ -869,7 +873,8 @@ fn the_popup_over_a_page_held_by_a_slider_lets_go_of_it() {
 #[test]
 fn a_page_opened_from_an_alert_starts_at_its_top() {
     let (mut app, home) = calm_app("pages-from-alert");
-    let _ = app.update(Msg::Tab(Tab::Share));
+    let _ = app.update(Msg::Tab(Tab::Settings));
+    app.settings_section = crate::app::types::section::PROTECTION;
     let mut win = Win::new(&mut app, SMALLEST);
     win.wheel(&mut app, 500., 300., 3.);
     assert!(most(&win.scrolled(&app)) > 0.);

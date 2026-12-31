@@ -77,7 +77,9 @@ impl App {
             salt,
             qr: None,
             stage: sauron::phone::Stage::Preparing,
-            status: "Getting ready…".into(),
+            stage_at: Instant::now(),
+            codes: 0,
+            failed: None,
         });
     }
     /// Show the face check in a new state; the clock restarts only on a

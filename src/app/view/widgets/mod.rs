@@ -13,7 +13,7 @@ mod steady;
 
 pub(super) use controls::*;
 pub(super) use glyphs::*;
-pub(super) use one_line::one_line;
+pub(super) use one_line::{one_line, one_line_then};
 pub(super) use steady::steady;
 
 use super::super::{glass, types::Switch, Msg};

@@ -277,6 +277,8 @@ impl App {
                 since: 3. * come,
                 level: signs::STEADY * ease_out(come),
                 calm: false,
+                reach: 1.,
+                down: 0.,
             };
             signs::light(PLACE, &[glow], None, 0., k.dark)
         } else {

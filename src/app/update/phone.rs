@@ -1,6 +1,8 @@
 //! Phone passkey unlock: pairing, use, removal.
 
+use super::super::view::ask::Pairing;
 use super::super::{off_runtime_result, App, Guide, Modal, Msg, PhoneFill, PhoneStep, UnlockHow};
+use super::PASS_FIELD;
 use iced::Task;
 use sauron::vault::{self, Mode};
 use std::time::Instant;
@@ -20,20 +22,20 @@ impl App {
             }
             Msg::PhoneSetup => {
                 if !self.busy {
-                    self.open(Modal::PhoneSetup(PhoneStep::Security));
+                    self.open(Modal::PhoneSetup(PhoneStep::Start));
                 }
             }
             Msg::PhoneStepNext => {
                 if !self.busy {
                     if let Some(Modal::PhoneSetup(step)) = self.modal {
                         let next = match step {
-                            PhoneStep::Security => PhoneStep::HowItWorks,
-                            PhoneStep::HowItWorks => PhoneStep::Password,
+                            PhoneStep::Start => PhoneStep::Password,
                             PhoneStep::Password | PhoneStep::Done => step,
                         };
                         if next != step {
                             self.error.clear();
                             self.modal = Some(Modal::PhoneSetup(next));
+                            return iced::widget::operation::focus(PASS_FIELD);
                         }
                     }
                 }
@@ -42,9 +44,8 @@ impl App {
                 if !self.busy {
                     if let Some(Modal::PhoneSetup(step)) = self.modal {
                         let prev = match step {
-                            PhoneStep::HowItWorks => PhoneStep::Security,
-                            PhoneStep::Password => PhoneStep::HowItWorks,
-                            PhoneStep::Security | PhoneStep::Done => step,
+                            PhoneStep::Password => PhoneStep::Start,
+                            PhoneStep::Start | PhoneStep::Done => step,
                         };
                         if prev != step {
                             self.error.clear();
@@ -59,6 +60,20 @@ impl App {
                 }
             }
             Msg::PhoneCancel => self.phone = None,
+            Msg::PhoneAgain => {
+                // Not in the middle of something else: a browser locking.
+                if self.busy {
+                    return Task::none();
+                }
+                let Some(run) = self.phone.take_if(|run| run.failed.is_some()) else {
+                    return Task::none();
+                };
+                match run.fill {
+                    Some(fill) => return self.update(Msg::PhoneUse(fill)),
+                    // The password typed before was right.
+                    None => self.pair_phone(),
+                }
+            }
             Msg::PhoneUse(fill) => {
                 if self.busy || self.phone.is_some() {
                     return Task::none();
@@ -78,32 +93,34 @@ impl App {
                 }
             }
             Msg::PhoneEvent(id, event) => {
-                let Some(run) = self.phone.as_mut().filter(|r| r.id == id) else {
+                let run = self.phone.as_mut().filter(|r| r.id == id);
+                let Some(run) = run.filter(|r| r.failed.is_none()) else {
                     return Task::none();
                 };
                 use sauron::phone::{Event, Stage};
                 match event {
                     Event::Qr(text) => {
                         run.qr = sauron::phone::qr_modules(&text);
+                        run.codes += 1;
                         if run.stage == Stage::Preparing {
                             run.stage = Stage::Qr;
                         }
                     }
-                    Event::Stage(stage) => run.stage = stage,
-                    Event::Status(words) => run.status = words,
-                    Event::Paired(result) => {
+                    Event::Stage(stage) => {
+                        if run.stage != stage {
+                            run.stage_at = Instant::now();
+                        }
+                        run.stage = stage;
+                    }
+                    // It says why, and can ask again.
+                    Event::Paired(Err(why)) | Event::Secret(Err(why)) => run.failed = Some(why),
+                    Event::Paired(Ok(paired)) => {
                         let salt = run.salt;
                         self.phone = None;
-                        let paired = match result {
-                            Ok(paired) => paired,
-                            Err(e) => {
-                                self.error = e;
-                                return Task::none();
-                            }
-                        };
                         // Saved with the password typed before pairing,
                         // checked against every folder.
                         self.busy = true;
+                        self.ask.pairing = Some(Pairing::Sealing);
                         let pass = std::mem::take(&mut self.pass);
                         let paths = self.p.clone();
                         return Task::perform(
@@ -119,11 +136,10 @@ impl App {
                             Msg::PhoneSaved,
                         );
                     }
-                    Event::Secret(result) => {
+                    Event::Secret(Ok(secret)) => {
                         let fill = run.fill;
                         self.phone = None;
-                        let password =
-                            result.and_then(|secret| vault::phone::password(&self.p, &secret));
+                        let password = vault::phone::password(&self.p, &secret);
                         match (password, fill) {
                             // Changing the password, the face unlock settings
                             // and whatever deletes for good: the phone only
@@ -134,6 +150,12 @@ impl App {
                                 } else {
                                     self.pass = password;
                                 }
+                                self.log("phone_used", "Your phone gave the folder password.");
+                            }
+                            // Something else began meanwhile (a browser
+                            // locking): it's filled in, to send after.
+                            (Ok(password), _) if self.busy => {
+                                self.pass = password;
                                 self.log("phone_used", "Your phone gave the folder password.");
                             }
                             (Ok(password), _) => {
@@ -163,11 +185,9 @@ impl App {
                 if !matches!(self.modal, Some(Modal::PhoneSetup(PhoneStep::Password))) {
                     return Task::none();
                 }
-                match result.and_then(|()| vault::phone::new_salt()) {
-                    Ok(salt) => {
-                        let user = self.user_name.clone();
-                        self.start_phone(sauron::phone::Job::Pair { salt, user }, None, salt);
-                    }
+                self.ask.pairing = None;
+                match result {
+                    Ok(()) => self.pair_phone(),
                     Err(e) => {
                         self.pass.zeroize();
                         self.error = e;
@@ -176,6 +196,7 @@ impl App {
             }
             Msg::PhoneSaved(result) => {
                 self.busy = false;
+                self.ask.pairing = None;
                 self.phone_enrolled = vault::phone::enrolled(&self.p);
                 match result {
                     Ok(()) => {
@@ -184,7 +205,6 @@ impl App {
                         self.notice = note;
                         self.pass.zeroize();
                         self.error.clear();
-                        self.opened = Instant::now();
                         self.modal = Some(Modal::PhoneSetup(PhoneStep::Done));
                     }
                     Err(e) => {
@@ -210,5 +230,19 @@ impl App {
             _ => unreachable!(),
         }
         Task::none()
+    }
+
+    /// Show the phone a code to pair with. The password typed is right.
+    fn pair_phone(&mut self) {
+        match vault::phone::new_salt() {
+            Ok(salt) => {
+                let user = self.user_name.clone();
+                self.start_phone(sauron::phone::Job::Pair { salt, user }, None, salt);
+            }
+            Err(e) => {
+                self.pass.zeroize();
+                self.error = e;
+            }
+        }
     }
 }

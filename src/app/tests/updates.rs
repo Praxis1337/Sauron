@@ -519,6 +519,7 @@ fn an_update_waits_for_what_a_restart_would_lose() {
             id: 2,
             direction: TransferDirection::Receive,
             peer_host: "c1r1p1".into(),
+            peer_ip: None,
             name: "Text".into(),
             is_dir: false,
             is_text: true,
@@ -553,6 +554,22 @@ fn an_update_waits_for_what_a_restart_would_lose() {
     app.focus.naming_draft = "Plan B".into();
     free(&mut app, "a new name", false);
     app.focus.naming = false;
+    // The phone is asked; one that failed only waits to be asked again.
+    let job = sauron::phone::Job::Secret {
+        credential: vec![1],
+        salt: [0; 32],
+    };
+    app.start_phone(job, Some(PhoneFill::Pass), [0; 32]);
+    free(&mut app, "waiting for the phone", false);
+    let id = app.phone.as_ref().unwrap().id;
+    let failed = sauron::phone::Event::Secret(Err("No answer.".into()));
+    let _ = app.update(Msg::PhoneEvent(id, failed));
+    assert!(app.phone.is_some());
+    // Merely open, it only puts one off for a while.
+    let by = app.update_by.replace(Instant::now());
+    free(&mut app, "a phone that didn't answer", true);
+    app.update_by = by;
+    app.phone = None;
     // The sheet Sauron starts with behind a closed window; a secret typed
     // into it, or the window open on it, holds the update.
     app.modal = Some(Modal::Pass(Mode::Startup));

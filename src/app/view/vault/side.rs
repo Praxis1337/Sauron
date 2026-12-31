@@ -207,6 +207,8 @@ impl App {
             since,
             level: signs::STEADY * ease_out(since / 0.5),
             calm: false,
+            reach: 1.,
+            down: 0.,
         };
         let lit = if since < SETTLES {
             signs::light(place, &[glow], None, 0., k.dark)

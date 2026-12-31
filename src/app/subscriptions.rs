@@ -38,8 +38,8 @@ impl App {
             },
             // Talking to the phone, while a request is under way.
             match &self.phone {
-                Some(run) => phone_watch(run.id, run.job.clone()),
-                None => Subscription::none(),
+                Some(run) if run.failed.is_none() => phone_watch(run.id, run.job.clone()),
+                _ => Subscription::none(),
             },
             // Unencrypted backups: a reminder at most once a day.
             iced::time::every(Duration::from_secs(3600)).map(|_| Msg::BackupReminder),

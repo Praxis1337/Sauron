@@ -169,6 +169,7 @@ fn medium_fixes_occupied_grace_outgoing_share_send_change_busy_and_ui_labels() {
             id: 7,
             direction: TransferDirection::Send,
             peer_host: "c2r9p3".into(),
+            peer_ip: None,
             name: "report.pdf".into(),
             is_dir: false,
             is_text: false,

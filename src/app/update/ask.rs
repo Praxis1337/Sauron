@@ -1,5 +1,6 @@
 //! What a question's own controls do (see `view::ask`).
 
+use super::super::attendo::Command;
 use super::super::view::ask::{AskMsg, Step};
 use super::super::{off_runtime_result, App, Modal, Msg};
 use iced::Task;
@@ -14,6 +15,12 @@ impl App {
     pub(super) fn handle_ask(&mut self, msg: AskMsg) -> Task<Msg> {
         match msg {
             AskMsg::More => self.ask.more = !self.ask.more,
+            AskMsg::Connect => {
+                let task = self.attendo_command(Command::SignIn);
+                // Its window may not open now: a locked screen.
+                self.ask.tried |= self.attendo.view.busy();
+                return task;
+            }
             AskMsg::Retry => return self.retry_unlock(),
             AskMsg::Back if self.busy => (),
             AskMsg::Back => match (&self.modal, self.ask.step) {

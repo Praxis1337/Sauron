@@ -1,7 +1,7 @@
 //! Handlers for asynchronous `ShareEvent` notifications coming from the
 //! background Cluster Share service.
 
-use super::{RecentShareDone, SendPayload, ShareTransfer};
+use super::{RecentShareDone, ShareTransfer};
 use crate::app::{notify, notify_told, notify_urgent, App, Msg};
 use iced::Task;
 use sauron::share::{
@@ -12,6 +12,20 @@ use std::time::Instant;
 
 impl App {
     pub(super) fn handle_share_event(&mut self, ev: ShareEvent) -> Task<Msg> {
+        let ended = match &ev {
+            ShareEvent::TransferDone { id, .. } | ShareEvent::TransferFailed { id, .. } => {
+                Some(*id)
+            }
+            _ => None,
+        };
+        if let Some(t) = ended.and_then(|id| self.share.transfer(id)) {
+            let arrived = t.direction == TransferDirection::Receive
+                && matches!(ev, ShareEvent::TransferDone { .. });
+            self.share.room.ended.insert(t.id, Instant::now());
+            if arrived {
+                self.share.room.flash();
+            }
+        }
         match ev {
             ShareEvent::Ready {
                 local_host,
@@ -38,6 +52,7 @@ impl App {
             }
             ShareEvent::ReceiveAutoOff => {
                 self.share.receiving = false;
+                self.share.offers_end_here();
                 self.share.auto_accepted = (0, 0);
                 self.share.banner = Some((
                     "Receive turned off automatically after 15 minutes of inactivity.".into(),
@@ -59,6 +74,7 @@ impl App {
                 // Posts asked for a code, or next in line, that turned
                 // Receive off or left: their send is dropped, and said so.
                 let mut skipped = Vec::new();
+                let mut unsent = Vec::new();
                 // Posts in other clusters answer only while the page is on
                 // screen: one missing after a look elsewhere may still come.
                 let looked = self.share.told_visible;
@@ -72,17 +88,26 @@ impl App {
                         }
                     } else {
                         skipped.push(target.host.clone());
+                        unsent.extend(self.share.pending_payload.take());
                         self.share.close_code_box();
                     }
                 }
-                self.share.batch_queue.retain(|(p, _)| {
+                self.share.batch_queue.retain(|(p, payload)| {
                     let stopped = stopped(p.ip);
                     if stopped {
                         skipped.push(p.host.clone());
+                        unsent.push(payload.clone());
                     }
                     !stopped
                 });
                 self.share.peers = peers;
+                if !unsent.is_empty() {
+                    // Who's picked by now is for something else.
+                    self.share.selected_peers.clear();
+                }
+                for payload in unsent {
+                    self.share.give_back(payload);
+                }
                 if !skipped.is_empty() {
                     let posts = skipped.join(", ");
                     self.share.banner =
@@ -92,12 +117,13 @@ impl App {
                 if let Some(target) = self.share.looking_host.as_deref() {
                     let target_short = sauron::share::discovery::short_host(target);
                     let looking_ip = self.share.looking_ip;
-                    let found = self.share.peers.iter().any(|p| {
+                    let found = self.share.peers.iter().find(|p| {
                         p.host.eq_ignore_ascii_case(target_short)
                             || p.ip.to_string() == target
                             || looking_ip == Some(p.ip)
                     });
-                    if found {
+                    if let Some(ip) = found.map(|p| p.ip) {
+                        self.share.found(ip);
                         self.share.looking_host = None;
                         self.share.looking_ip = None;
                         if self
@@ -121,6 +147,7 @@ impl App {
                                 || p.ip.to_string() == host
                         });
                         if already_found {
+                            self.share.found(ip);
                             self.share.looking_host = None;
                             self.share.looking_ip = None;
                             if self.share.banner.as_ref().is_some_and(|(msg, is_err)| {
@@ -135,7 +162,8 @@ impl App {
                                 Some((format!("Looking for Sauron on {host}…"), false));
                         }
                     }
-                    PeerLookupStatus::Found { .. } => {
+                    PeerLookupStatus::Found { ip, .. } => {
+                        self.share.found(ip);
                         self.share.looking_host = None;
                         self.share.looking_ip = None;
                         if self
@@ -150,6 +178,7 @@ impl App {
                     PeerLookupStatus::Failed(e) => {
                         self.share.looking_host = None;
                         self.share.looking_ip = None;
+                        self.share.look_error = Some(e.clone());
                         self.share.banner = Some((e, true));
                     }
                 }
@@ -179,6 +208,7 @@ impl App {
                             id,
                             direction,
                             peer_host,
+                            peer_ip: None,
                             name,
                             is_dir,
                             is_text,
@@ -193,7 +223,7 @@ impl App {
             ShareEvent::IncomingOffer {
                 id,
                 peer_host,
-                peer_ip: _,
+                peer_ip,
                 name,
                 is_dir,
                 is_text,
@@ -222,6 +252,7 @@ impl App {
                         id,
                         direction: TransferDirection::Receive,
                         peer_host,
+                        peer_ip: Some(peer_ip),
                         name,
                         is_dir,
                         is_text,
@@ -360,55 +391,41 @@ impl App {
             ShareEvent::TransferFailed { id, error } => {
                 let retry_spec = self.share.retry_specs.get(&id).cloned();
                 self.share.pending_pins.remove(&id);
-                let peer_host = self
-                    .share
-                    .transfers
-                    .iter_mut()
-                    .find(|t| t.id == id)
-                    .map(|t| {
-                        t.state = TransferState::Failed(error.clone());
-                        t.peer_host.clone()
-                    });
-                if let Some(peer_host) = peer_host {
+                let failed = self.share.transfers.iter_mut().find(|t| t.id == id);
+                if let Some(t) = failed {
+                    t.state = TransferState::Failed(error.clone());
                     let wrong_code = is_wrong_code(&error);
                     if wrong_code {
                         let peer_ip = retry_spec.as_ref().map(|(p, _)| p.ip);
                         let was_verified = peer_ip
                             .is_some_and(|ip| self.share.verified_pins.remove(&ip).is_some());
-                        // Only offer an inline retry when its contents can be shown
-                        // in the composer. Leave any newer draft or active batch alone.
-                        if self.share.pin_target.is_some()
-                            || !self.share.staged.is_empty()
-                            || !self.share.text_input.is_empty()
-                        {
+                        // What's held or asked for now is left alone.
+                        if self.share.pin_target.is_some() || self.share.has_ready_payload() {
                             self.share.banner = Some((error, true));
                             return self.share_ended(id);
                         }
                         if let Some((_, payload)) = retry_spec {
-                            match payload {
-                                SendPayload::Files(paths) => self.share.add_paths(paths),
-                                SendPayload::Text(text) => {
-                                    self.share.text_mode = true;
-                                    self.share.set_text(text);
-                                }
+                            let peers = self.share.peers.iter();
+                            let near = peers
+                                .filter(|p| p.receiving)
+                                .find(|p| Some(p.ip) == peer_ip)
+                                .cloned();
+                            if let Some(peer) = near {
+                                // Asked again under your light, for them alone:
+                                // whoever else is picked by now gets nothing.
+                                // The card says why.
+                                self.share.room.seen.insert(id);
+                                self.share.ask_code(peer, Some(payload));
+                                let said = if was_verified {
+                                    "They have a new code. Ask for it."
+                                } else {
+                                    "That is not the code. Try again."
+                                };
+                                self.share.pin_error = Some(said.into());
+                                self.share.banner = None;
+                                return self.share_ended(id);
                             }
-                        }
-                        if let Some(peer) = self
-                            .share
-                            .peers
-                            .iter()
-                            .find(|p| Some(p.ip) == peer_ip && p.receiving)
-                            .cloned()
-                        {
-                            let prompt_msg = if was_verified {
-                                format!(
-                                    "{peer_host} changed their code — enter the new 6-digit code."
-                                )
-                            } else {
-                                error.clone()
-                            };
-                            self.share.ask_code(peer, None);
-                            self.share.pin_error = Some(prompt_msg);
+                            self.share.hold(payload);
                         }
                     }
                 }
@@ -432,7 +449,18 @@ impl App {
                     if let Some((_, own)) = own.filter(|_| waited) {
                         self.share.banner.take_if(|(said, _)| *said == own);
                     }
+                    let ended = matches!(
+                        t.state,
+                        TransferState::Done { .. }
+                            | TransferState::Failed(_)
+                            | TransferState::Cancelled
+                    );
                     t.state = TransferState::Cancelled;
+                    // Not from here: it doesn't just go.
+                    let bad = self.share.banner.as_ref().is_some_and(|(_, bad)| *bad);
+                    if !ended && !bad && !self.share.room.seen.contains(&id) {
+                        self.share.banner = self.share.cancelled_text(id).map(|s| (s, false));
+                    }
                 }
             }
         }

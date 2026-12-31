@@ -110,10 +110,18 @@ impl App {
                 q.yes = send;
             }
         } else if self.busy {
-            q.at_work(match one {
+            let opening = match one {
                 Some(name) => format!("Opening {name}"),
                 None => "Opening your folders".into(),
-            });
+            };
+            if self.unlock_pending_how == Some(UnlockHow::Phone) {
+                q.sign = Sign::Phone;
+                q.detail = format!("{opening}.");
+                q.at_work("Approved");
+                q = q.lit(Light::Green);
+            } else {
+                q.at_work(opening);
+            }
         }
         q
     }

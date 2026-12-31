@@ -1,6 +1,7 @@
 //! In-memory UI state for Cluster Share (discovery peers, staged items,
 //! verified PIN cache, active transfers, and Home card status helpers).
 
+use crate::app::room::Room;
 use iced::widget::text_editor;
 use sauron::{
     config::Config,
@@ -36,7 +37,7 @@ pub(in crate::app) struct StagedEntry {
     pub size: Option<u64>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) enum SendPayload {
     Files(Vec<PathBuf>),
     Text(String),
@@ -47,6 +48,8 @@ pub(in crate::app) struct ShareTransfer {
     pub id: u64,
     pub direction: TransferDirection,
     pub peer_host: String,
+    /// Its address, when it's known: two posts can claim the same name.
+    pub peer_ip: Option<std::net::IpAddr>,
     pub name: String,
     pub is_dir: bool,
     pub is_text: bool,
@@ -86,6 +89,8 @@ pub(in crate::app) struct ShareState {
     pub looking_host: Option<String>,
     /// Resolved IPv4/IPv6 address for `looking_host`, once DNS finishes.
     pub looking_ip: Option<std::net::IpAddr>,
+    /// Why the last post looked for wasn't found.
+    pub look_error: Option<String>,
     pub pin_target: Option<PeerInfo>,
     pub pin_input: String,
     pub pin_error: Option<String>,
@@ -125,6 +130,8 @@ pub(in crate::app) struct ShareState {
     pub pending_vault_accept: Option<u64>,
     /// Most recently finished transfer, shown briefly on Home with a smooth ✓ animation.
     pub last_done: Option<RecentShareDone>,
+    /// The room on the page.
+    pub room: Room,
 }
 
 impl ShareState {
@@ -158,6 +165,7 @@ impl ShareState {
             add_host: String::new(),
             looking_host: None,
             looking_ip: None,
+            look_error: None,
             pin_target: None,
             pin_input: String::new(),
             pin_error: None,
@@ -177,6 +185,7 @@ impl ShareState {
             had_progress: HashSet::new(),
             pending_vault_accept: None,
             last_done: None,
+            room: Room::new(),
         }
     }
 
@@ -261,8 +270,16 @@ impl ShareState {
     /// Takes out of the composer what was just sent, and only that.
     pub(super) fn clear_draft(&mut self, sent: &SendPayload) {
         match sent {
-            SendPayload::Files(_) => self.staged.clear(),
-            SendPayload::Text(_) => self.set_text(String::new()),
+            SendPayload::Files(_) => {
+                self.staged.clear();
+                // The text written before them, if any, is held again.
+                self.text_mode = !self.text_input.trim().is_empty();
+            }
+            SendPayload::Text(_) => {
+                self.set_text(String::new());
+                // The files chosen before it, if any, are held again.
+                self.text_mode = false;
+            }
         }
     }
 
@@ -299,10 +316,12 @@ impl ShareState {
         })
     }
 
-    /// Newest incoming offer waiting for Accept / Decline.
+    /// The offer waiting longest for Accept / Decline: a new one never takes
+    /// its place. Home and the page both show this one.
     pub fn pending_offer(&self) -> Option<&ShareTransfer> {
         self.transfers
             .iter()
+            .rev()
             .find(|t| matches!(t.state, TransferState::PendingAccept))
     }
 
@@ -432,19 +451,6 @@ impl ShareState {
         } else {
             !self.staged.is_empty()
         }
-    }
-
-    /// Short live status label for a peer if an outgoing transfer to it is in flight.
-    pub fn peer_sending_label(&self, peer_host: &str) -> Option<&'static str> {
-        self.transfers
-            .iter()
-            .find(|t| t.direction == TransferDirection::Send && t.peer_host == peer_host)
-            .and_then(|t| match t.state {
-                TransferState::Connecting => Some("Verifying…"),
-                TransferState::WaitingAccept => Some("Waiting…"),
-                TransferState::Active { .. } => Some("Sending…"),
-                _ => None,
-            })
     }
 
     pub fn add_paths(&mut self, paths: Vec<PathBuf>) {

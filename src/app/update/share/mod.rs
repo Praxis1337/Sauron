@@ -1,10 +1,12 @@
 //! Cluster Share UI message dispatch, staging, multi-post send, and PIN flows.
 //!
+//! - [`room`]: the room on the page: who is picked, and its menus.
 //! - [`state`]: `ShareState`, `ShareTransfer`, and query helpers.
 //! - [`events`]: background `ShareEvent` handlers.
 //! - [`vault_link`]: Vault (`gocryptfs`) destination and enrollment integration.
 
 mod events;
+pub(in crate::app) mod room;
 mod state;
 pub(in crate::app) mod vault_link;
 
@@ -12,7 +14,7 @@ pub(in crate::app) mod vault_link;
 pub(in crate::app) use events::ended_text;
 pub(in crate::app) use state::{RecentShareDone, SendPayload, ShareState, ShareTransfer};
 
-use crate::app::{off_runtime_result, App, Msg};
+use crate::app::{off_runtime_result, App, Modal, Msg};
 use iced::{
     widget::text_editor::{Action, Motion},
     Task,
@@ -25,6 +27,12 @@ use std::{path::PathBuf, time::Instant};
 
 impl App {
     pub(super) fn handle_share(&mut self, msg: Msg) -> Task<Msg> {
+        let task = self.share_message(msg);
+        self.ask_picked();
+        task
+    }
+
+    fn share_message(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::ShareService(tx) => {
                 self.share.cmd = Some(tx);
@@ -41,10 +49,16 @@ impl App {
             Msg::ShareToggleReceive(on) => {
                 self.share.receiving = on;
                 self.share.auto_accepted = (0, 0);
+                if !on {
+                    self.share.offers_end_here();
+                }
                 self.flipped = Some(("share_receive".into(), Instant::now()));
                 self.share.banner = None;
                 self.sync_share_save_dir();
                 self.share.send_cmd(ShareCmd::SetReceiving(on));
+                if on {
+                    self.share.room.send_ripple();
+                }
             }
             Msg::ShareRotatePin => {
                 self.share.pin_copied_at = None;
@@ -74,10 +88,6 @@ impl App {
                     self.share.texts_copied.insert(id);
                     return iced::clipboard::write(text);
                 }
-            }
-            Msg::ShareToggleTextMode(on) => {
-                self.share.text_mode = on;
-                self.share.banner = None;
             }
             Msg::ShareTextEdit(action) => {
                 let edited = action.is_edit();
@@ -129,6 +139,7 @@ impl App {
                 match res {
                     Ok(Some(paths)) => {
                         self.share.banner = None;
+                        self.share.close_menu();
                         self.share.add_paths(paths);
                     }
                     Ok(None) => (),
@@ -138,15 +149,26 @@ impl App {
             Msg::ShareRemoveStaged(i) => {
                 if i < self.share.staged.len() {
                     self.share.staged.remove(i);
-                    if self.share.staged.is_empty() && self.share.pending_payload.is_none() {
+                    if self.share.staged.is_empty() {
+                        self.share.text_mode = !self.share.text_input.trim().is_empty();
+                    }
+                    if !self.share.has_ready_payload() && self.share.pending_payload.is_none() {
                         self.share.close_code_box();
                         self.advance_batch_pin_prompt();
                     }
                 }
             }
+            // Only what's in your hand: a text written before the files, or
+            // the files before it, is held again.
             Msg::ShareClearStaged => {
-                self.share.staged.clear();
-                self.share.set_text(String::new());
+                if self.share.text_mode {
+                    self.share.set_text(String::new());
+                    self.share.text_mode = false;
+                } else {
+                    self.share.staged.clear();
+                    self.share.text_mode = !self.share.text_input.trim().is_empty();
+                }
+                self.share.close_menu();
                 self.share.close_code_box();
                 self.share.batch_queue.clear();
             }
@@ -172,26 +194,28 @@ impl App {
                         return task;
                     }
                     self.share.banner = None;
+                    self.share.close_menu();
                     self.share.add_paths(vec![path]);
                 }
             }
             Msg::ShareAddHostChanged(s) => {
                 self.share.add_host = s;
+                self.share.look_error = None;
             }
             Msg::ShareAddHostSubmit => {
                 let host = self.share.add_host.trim().to_owned();
                 if !host.is_empty() {
                     self.share.add_host.clear();
                     self.share.looking_ip = None;
+                    self.share.look_error = None;
                     if self.share.send_cmd(ShareCmd::AddPeerHost(host.clone())) {
                         self.share.looking_host = Some(host.clone());
                         self.share.banner = Some((format!("Looking for Sauron on {host}…"), false));
                     } else {
+                        let said = "Share service is still starting — try again in a second.";
                         self.share.looking_host = None;
-                        self.share.banner = Some((
-                            "Share service is still starting — try again in a second.".into(),
-                            true,
-                        ));
+                        self.share.look_error = Some(said.into());
+                        self.share.banner = Some((said.into(), true));
                     }
                 }
             }
@@ -202,16 +226,9 @@ impl App {
                     .is_some_and(|at| at.elapsed().as_millis() < 500);
                 if !throttled {
                     self.share.last_refresh = Some(Instant::now());
+                    self.share.room.send_ripple();
                     self.share.send_cmd(ShareCmd::RefreshPeers);
                 }
-            }
-            Msg::ShareTogglePeerSelect(ip) => {
-                if !self.share.selected_peers.remove(&ip) {
-                    self.share.selected_peers.insert(ip);
-                }
-            }
-            Msg::ShareClearPeerSelection => {
-                self.share.selected_peers.clear();
             }
             Msg::ShareSendSelected => {
                 let Some(payload) = self.share.current_payload() else {
@@ -271,6 +288,7 @@ impl App {
                 }
             }
             Msg::ShareAskSend(peer) => {
+                self.share.close_menu();
                 let Some(payload) = self.share.current_payload() else {
                     self.share.banner = Some((
                         if self.share.text_mode {
@@ -282,6 +300,7 @@ impl App {
                     ));
                     return Task::none();
                 };
+                self.share.selected_peers.remove(&peer.ip);
                 if let Some(pin) = self.share.verified_pins.get(&peer.ip).cloned() {
                     self.share.clear_draft(&payload);
                     self.start_share_payload(peer, pin, payload);
@@ -314,6 +333,10 @@ impl App {
                     self.put_batch_prompt_back();
                     self.share.ask_code(peer, Some(payload));
                     self.share.banner = None;
+                    // The code is asked for on the page, behind the list.
+                    if matches!(self.modal, Some(Modal::ShareTransfers)) {
+                        self.next();
+                    }
                 }
             }
             Msg::SharePinChanged(s) => {
@@ -323,10 +346,6 @@ impl App {
                     .take(8)
                     .collect();
                 self.share.pin_error = None;
-            }
-            Msg::SharePinCancel => {
-                self.share.close_code_box();
-                self.advance_batch_pin_prompt();
             }
             Msg::ShareConfirmSend => {
                 let Some(peer) = self.share.pin_target.clone() else {
@@ -349,8 +368,16 @@ impl App {
                         return Task::none();
                     }
                 };
+                self.share.selected_peers.remove(&peer.ip);
                 if drafted {
                     self.share.clear_draft(&payload);
+                    // The others picked get the same, each with their code.
+                    let picked = std::mem::take(&mut self.share.selected_peers);
+                    let peers = self.share.peers.iter();
+                    for p in peers.filter(|p| p.receiving && picked.contains(&p.ip)) {
+                        let next = (p.clone(), payload.clone());
+                        self.share.batch_queue.push_back(next);
+                    }
                 }
                 self.share.pin_target = None;
                 self.share.pin_input.clear();
@@ -396,12 +423,14 @@ impl App {
                 if self.share.pending_vault_accept == Some(id) {
                     self.share.pending_vault_accept = None;
                 }
+                self.share.room.seen.insert(id);
                 self.share.send_cmd(ShareCmd::Decline { id });
             }
             Msg::ShareCancel(id) => {
                 if self.share.pending_vault_accept == Some(id) {
                     self.share.pending_vault_accept = None;
                 }
+                self.share.room.seen.insert(id);
                 self.share.send_cmd(ShareCmd::Cancel { id });
             }
             Msg::ShareClearDone => {
@@ -449,7 +478,7 @@ impl App {
             Msg::ShareUnlockVault if !self.busy => {
                 return self.unlock_share_vault();
             }
-            _ => (),
+            msg => return self.handle_room(msg),
         }
         Task::none()
     }
@@ -464,12 +493,17 @@ impl App {
         }
     }
 
+    /// The next of several posts: sent to when its code is known, else
+    /// asked for it.
     fn advance_batch_pin_prompt(&mut self) {
-        if self.share.pin_target.is_some() {
-            return;
-        }
-        if let Some((peer, payload)) = self.share.batch_queue.pop_front() {
-            self.share.ask_code(peer, Some(payload));
+        while self.share.pin_target.is_none() {
+            let Some((peer, payload)) = self.share.batch_queue.pop_front() else {
+                return;
+            };
+            match self.share.verified_pins.get(&peer.ip).cloned() {
+                Some(pin) => self.start_share_payload(peer, pin, payload),
+                None => self.share.ask_code(peer, Some(payload)),
+            }
         }
     }
 
@@ -495,8 +529,9 @@ impl App {
         };
 
         if !sent_ok {
-            self.share.pin_error =
-                Some("Share service is still starting — try again in a second.".into());
+            let said = "Share service is still starting — try again in a second.";
+            self.share.pin_error = Some(said.into());
+            self.share.banner = Some((said.into(), true));
             return;
         }
 
@@ -511,6 +546,7 @@ impl App {
                 id,
                 direction: TransferDirection::Send,
                 peer_host: peer.host,
+                peer_ip: Some(peer.ip),
                 name,
                 is_dir,
                 is_text,

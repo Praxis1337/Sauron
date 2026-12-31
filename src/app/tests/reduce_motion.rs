@@ -32,7 +32,7 @@ fn reduce_motion_stops_transition_frames_but_keeps_timed_ones() {
 }
 
 #[test]
-fn reduce_motion_stills_share_listening_and_phone_setup() {
+fn share_listening_and_phone_setup_are_still() {
     let (mut app, home) = calm_app("calm-still");
     app.focused = true;
     app.tab = Tab::Home;
@@ -44,12 +44,10 @@ fn reduce_motion_stills_share_listening_and_phone_setup() {
     assert!(!app.animating());
     app.share.receiving = false;
 
-    // The phone setup's pictures are still too, once the popup has shown.
-    app.open(Modal::PhoneSetup(PhoneStep::Security));
+    // The phone setup is still once it has shown, with motion on too.
+    app.open(Modal::PhoneSetup(PhoneStep::Start));
     app.opened = Instant::now() - Duration::from_secs(1);
     assert!(!app.animating());
-    app.system_calm = false;
-    assert!(app.animating());
     app.modal = None;
     std::fs::remove_dir_all(home).unwrap();
 }

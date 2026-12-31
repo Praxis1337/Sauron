@@ -232,12 +232,7 @@ fn the_browser_setup_walks_through_its_steps() {
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
     let _ = app.update(Msg::BrowserGuide(None));
-    assert!(matches!(app.modal, Some(Modal::BrowserSetup(Guide::Vault))));
-    let _ = app.update(Msg::GuideNext);
-    assert!(matches!(
-        app.modal,
-        Some(Modal::BrowserSetup(Guide::Browsers))
-    ));
+    assert!(matches!(app.modal, Some(Modal::BrowserSetup(Guide::Intro))));
     let _ = app.update(Msg::GuideNext);
     assert!(matches!(
         app.modal,
@@ -253,7 +248,7 @@ fn the_browser_setup_walks_through_its_steps() {
     // the explanation too.
     let _ = app.update(Msg::Close);
     let _ = app.update(Msg::BrowserGuide(Some("firefox")));
-    assert!(matches!(app.modal, Some(Modal::BrowserSetup(Guide::Vault))));
+    assert!(matches!(app.modal, Some(Modal::BrowserSetup(Guide::Intro))));
     // After that it starts at choosing, already picked.
     let _ = app.update(Msg::Close);
     app.c.browser_intro_seen = true;
@@ -266,10 +261,7 @@ fn the_browser_setup_walks_through_its_steps() {
     let _ = app.update(Msg::GuidePick("firefox", false));
     assert!(app.guide_picked.is_empty());
     let _ = app.update(Msg::GuideBack);
-    assert!(matches!(
-        app.modal,
-        Some(Modal::BrowserSetup(Guide::Browsers))
-    ));
+    assert!(matches!(app.modal, Some(Modal::BrowserSetup(Guide::Intro))));
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -548,16 +540,11 @@ fn phone_unlock_flow_ignores_stale_events_cancels_on_close_and_fills_passwords()
     assert!(app.phone.is_none());
     assert_eq!(app.error, vault::phone::NOT_SET_UP);
 
-    // PhoneSetup walks through the guided iOS steps: Security -> HowItWorks -> Password.
+    // The setup: what it is, then the password.
     let _ = app.update(Msg::PhoneSetup);
     assert!(matches!(
         app.modal,
-        Some(Modal::PhoneSetup(PhoneStep::Security))
-    ));
-    let _ = app.update(Msg::PhoneStepNext);
-    assert!(matches!(
-        app.modal,
-        Some(Modal::PhoneSetup(PhoneStep::HowItWorks))
+        Some(Modal::PhoneSetup(PhoneStep::Start))
     ));
     let _ = app.update(Msg::PhoneStepNext);
     assert!(matches!(
@@ -567,7 +554,7 @@ fn phone_unlock_flow_ignores_stale_events_cancels_on_close_and_fills_passwords()
     let _ = app.update(Msg::PhoneStepBack);
     assert!(matches!(
         app.modal,
-        Some(Modal::PhoneSetup(PhoneStep::HowItWorks))
+        Some(Modal::PhoneSetup(PhoneStep::Start))
     ));
     let _ = app.update(Msg::PhoneStepNext);
     // Password step requires encrypted folders first.
@@ -615,16 +602,17 @@ fn phone_unlock_flow_ignores_stale_events_cancels_on_close_and_fills_passwords()
     // Events for a stale or wrong run id are ignored.
     let _ = app.update(Msg::PhoneEvent(
         run_id + 99,
-        Event::Status("wrong run".into()),
+        Event::Stage(sauron::phone::Stage::Approve),
     ));
     let _ = app.update(Msg::PhoneEvent(
         run_id + 99,
         Event::Paired(Err("stale failure".into())),
     ));
-    assert_eq!(app.phone.as_ref().unwrap().status, "Getting ready…");
+    let run = app.phone.as_ref().unwrap();
+    assert!(run.stage == sauron::phone::Stage::Preparing && run.failed.is_none());
     assert!(app.error.is_empty());
 
-    // Progress events for the active run update QR, stage and status.
+    // Progress events for the active run update the code and the stage.
     let _ = app.update(Msg::PhoneEvent(
         run_id,
         Event::Qr("FIDO:/1234567890".into()),
@@ -634,18 +622,10 @@ fn phone_unlock_flow_ignores_stale_events_cancels_on_close_and_fills_passwords()
         run_id,
         Event::Stage(sauron::phone::Stage::Connecting),
     ));
-    let _ = app.update(Msg::PhoneEvent(
-        run_id,
-        Event::Status("Connecting to your phone…".into()),
-    ));
     assert!(app.phone.as_ref().unwrap().qr.is_some());
     assert_eq!(
         app.phone.as_ref().unwrap().stage,
         sauron::phone::Stage::Connecting
-    );
-    assert_eq!(
-        app.phone.as_ref().unwrap().status,
-        "Connecting to your phone…"
     );
 
     // Close cancels the running phone request first without closing the modal.
@@ -757,6 +737,21 @@ fn phone_unlock_flow_ignores_stale_events_cancels_on_close_and_fills_passwords()
         .unwrap()
         .contains("phone_used"));
     app.busy = false;
+    app.unlock_pending_how = None;
+
+    // Approved while something else is under way (a browser locking), it
+    // only fills the password in: nothing opens, and nothing says it does.
+    let _ = app.update(Msg::Open(Mode::Decrypt));
+    let _ = app.update(Msg::PhoneUse(PhoneFill::Pass));
+    let id = app.phone.as_ref().unwrap().id;
+    app.busy = true;
+    let _ = app.update(Msg::PhoneEvent(
+        id,
+        Event::Secret(Ok(Zeroizing::new(secret))),
+    ));
+    assert_eq!(&*app.pass, "correct horse");
+    assert_eq!(app.unlock_pending_how, None);
+    app.busy = false;
 
     // After a password change, phone unlock is turned off and its record removed.
     app.open(Modal::ChangePassword);
@@ -782,7 +777,7 @@ fn vault_split_inspector_tracks_selection_unlock_method_and_quick_actions() {
     let _ = app.update(Msg::QuickPhone);
     assert!(matches!(
         app.modal,
-        Some(Modal::PhoneSetup(PhoneStep::Security))
+        Some(Modal::PhoneSetup(PhoneStep::Start))
     ));
     let _ = app.update(Msg::Close);
 

@@ -20,10 +20,10 @@ mod home;
 mod motion;
 mod pass_grace;
 mod qr;
+pub(crate) mod room;
 mod said;
 mod settle;
 pub(crate) mod signs;
-mod story;
 mod subscriptions;
 mod system;
 #[cfg(test)]
@@ -507,7 +507,7 @@ impl App {
         let modal = if count != Ok(0) {
             Some(Modal::Pass(Mode::Startup))
         } else if !cfg!(test) && tab == Tab::LogTime && !c.logtime_setup_seen {
-            Some(Modal::LogTimeSetup(LogTimeStep::HowItWorks))
+            Some(Modal::LogTimeSetup(LogTimeStep::Start))
         } else {
             None
         };
@@ -830,17 +830,16 @@ impl App {
         // the keyring and wipe the file.
         let secure = app.secure_profile();
         // Debug builds only: open the browser setup at a step, for recording
-        // its animations (SAURON_PREVIEW=vault|browsers|choose|working|done).
+        // its animations (SAURON_PREVIEW=intro|choose|working|done).
         #[allow(unused_mut)]
         let mut preview = Task::none();
         #[cfg(debug_assertions)]
         if let Ok(step) = std::env::var("SAURON_PREVIEW") {
             let step = match step.as_str() {
-                "browsers" => Guide::Browsers,
                 "choose" => Guide::Choose,
                 "working" => Guide::Working,
                 "done" => Guide::Done,
-                _ => Guide::Vault,
+                _ => Guide::Intro,
             };
             preview = app.refresh_browsers();
             app.guide_picked = ["firefox", "chrome"].into_iter().collect();

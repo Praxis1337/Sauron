@@ -1,7 +1,7 @@
 //! Whether anything on screen is moving, so the app asks for frames only
 //! then.
 
-use super::{App, Guide, Modal};
+use super::{App, Modal};
 use sauron::cli::Tab;
 use std::time::Duration;
 
@@ -56,7 +56,7 @@ impl App {
                 && self.tab == Tab::Vault
                 && (self.vault_lights.moving(std::time::Instant::now())
                     || self.vault_side_moving()))
-            || self.work_showing(calm)
+            || self.work_showing()
             || self.feedback_showing(calm)
     }
     /// When the popup on screen began to show: when it opened, or later,
@@ -110,6 +110,7 @@ impl App {
                     || self.logtime.week_changed_at.elapsed() < Duration::from_millis(660)))
             || self.logtime.view_changed_at.elapsed() < Duration::from_millis(360)
             || (self.tab == Tab::Eyes && self.eyes.looks.moving())
+            || (self.tab == Tab::Share && self.share.room.moving(std::time::Instant::now()))
             || self
                 .feed
                 .front()
@@ -127,11 +128,9 @@ impl App {
             || self.face_done.is_some()
             || self.ask.moving()
             || self.said.as_ref().is_some_and(|said| said.moving())
-            // The setup's little stories move the whole time it's open.
-            || matches!(
-                self.modal,
-                Some(Modal::BrowserSetup(_) | Modal::LogTimeSetup(_))
-            )
+            // The setup's week moves to its new first day.
+            || (matches!(self.modal, Some(Modal::LogTimeSetup(_)))
+                && self.logtime.week_changed_at.elapsed() < Duration::from_millis(660))
             // A detector tile flashing after its alert.
             || self
                 .flash
@@ -147,26 +146,9 @@ impl App {
         }
         (0.5 - 0.5 * (breaths * std::f32::consts::TAU).cos(), true)
     }
-    /// Work is going on: a job, an update, the phone, encrypting.
-    fn work_showing(&self, calm: bool) -> bool {
-        self.busy
-            || self.ask.working()
-            || self.update_busy
-            || self.update_checking
-            // Reduce motion holds the phone's pictures still, but for the
-            // ones that mean "waiting on the phone".
-            || self.phone.as_ref().is_some_and(|run| {
-                use sauron::phone::Stage;
-                !calm
-                    || matches!(
-                        run.stage,
-                        Stage::Preparing | Stage::Connecting | Stage::Approve
-                    )
-                    || (run.stage == Stage::Qr && run.qr.is_none())
-            })
-            || (!calm && matches!(self.modal, Some(Modal::PhoneSetup(_))))
-            // Encrypting shows a spinner.
-            || matches!(self.modal, Some(Modal::BrowserSetup(Guide::Working)))
+    /// Work is going on: a job, an update, the phone (its question is at work), encrypting.
+    fn work_showing(&self) -> bool {
+        self.busy || self.ask.working() || self.update_busy || self.update_checking
     }
     /// Short-lived feedback: Share's refresh, "Copied" labels, the Home
     /// Share card and items being locked.

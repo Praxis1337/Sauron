@@ -40,6 +40,20 @@ Every connection is authenticated and encrypted before any metadata (even filena
 
 ---
 
+## 4. The Page (`src/app/view/share/`)
+
+The Share page is a room seen from your seat: you are the light in the middle, and the people near you sit round it, your own row closest. Nobody changes seat while they stay; those there's no room for are one press away, under **Everyone**.
+
+- **To send**: choose files, a folder or some text, or drop files anywhere in the window. Then press who gets it, or pull your light to them. Pressing the people first works too.
+- **The code**: someone whose code isn't known is asked for right under your light, and the sixth number sends. With several people, each is asked for in turn, the nearest first. When every code is known, one **Send** button sends to all of them. **Cancel**, or Esc, puts the files back in your hand; so does everyone left turning **Receive** off. After a wrong code it's asked for again, for that person only.
+- **Files and a text**: choosing one while you hold the other puts the first aside. It's in your hand again once the second was sent.
+- **While it goes**: a thread of light fills between you, with how far it is under their name. Press them for the details and **Cancel**. When it didn't work they say **not sent**: press them to read why and try again. A transfer cancelled on the other side is said over the room.
+- **To receive**: turn on **Receive** and read out your code. An offer shows under your light with **Accept** and **Decline**, the oldest first. It takes no answer in its first 0.7 seconds, so a click meant for something else can't answer it (`SETTLES`).
+- **The folder on the right** says where files go, and holds the choices about the Vault, people you know, and your name. With the Vault locked, it can be unlocked there, or another folder chosen.
+- **Everyone** looks for anybody by name or post, in other clusters too. **Transfers** lists what was sent and received since Sauron started.
+
+---
+
 ## Code Map
 
 | File | Responsibility |
@@ -54,12 +68,15 @@ Every connection is authenticated and encrypted before any metadata (even filena
 | [`src/share/transfer/receiver.rs`](../src/share/transfer/receiver.rs) | Inbound connection, PAKE server, accept/reject prompt gate, resume & finalization |
 | [`src/share/tests.rs`](../src/share/tests.rs) | Unit & loopback tests for crypto, discovery, protocol framing, resumption, and filesystem safety |
 | [`src/app/update/share/mod.rs`](../src/app/update/share/mod.rs) | Share UI message router (toggles, peer selection, file/folder/text picking, accept/reject/cancel) |
-| [`src/app/update/share/state.rs`](../src/app/update/share/state.rs) | In-app Share state (`ShareUi`, active/completed transfer tracking, peer list) |
+| [`src/app/update/share/state.rs`](../src/app/update/share/state.rs) | In-app Share state (`ShareState`, active/completed transfer tracking, peer list) |
 | [`src/app/update/share/events.rs`](../src/app/update/share/events.rs) | Handles `ShareEvent` updates from the background Share service |
 | [`src/app/update/share/vault_link.rs`](../src/app/update/share/vault_link.rs) | Vault mount checks and auto-unlock flow for encrypted Share destinations |
-| [`src/app/view/share/mod.rs`](../src/app/view/share/mod.rs) | Share tab layout, receive PIN card, send composer |
-| [`src/app/view/share/peers.rs`](../src/app/view/share/peers.rs) | Nearby cluster peers grid and manual hostname lookup UI |
-| [`src/app/view/share/transfers.rs`](../src/app/view/share/transfers.rs) | Incoming offer prompts, live progress bars, and transfer history inspector |
+| [`src/app/update/share/room.rs`](../src/app/update/share/room.rs) | What the room does: who is picked, which code is asked for, the menus, what's said about each person |
+| [`src/app/room.rs`](../src/app/room.rs) | Where everybody sits, the threads' curves, and what moves for how long |
+| [`src/app/view/share/mod.rs`](../src/app/view/share/mod.rs) | The page: title, the room and the people in it, the Receive line |
+| [`src/app/view/share/under.rs`](../src/app/view/share/under.rs) | What's under your light (choose, held files, offers, what arrived), the card that asks, and the menus |
+| [`src/app/view/share/lights.rs`](../src/app/view/share/lights.rs) | The soft pictures of light, the threads, and the widget to press or pull |
+| [`src/app/view/share/lists.rs`](../src/app/view/share/lists.rs) | The Everyone and Transfers popups |
 | [`src/app/view/home/share_card.rs`](../src/app/view/home/share_card.rs) | Interactive Share quick-card on the Home dashboard |
 | [`src/app/view/home/share_canvas.rs`](../src/app/view/home/share_canvas.rs) | Animated radar/orbit canvas inside the Home Share card |
 | [`src/picker.rs`](../src/picker.rs) | Native multi-file and folder chooser dialogs used by Share and Vault |

@@ -69,8 +69,9 @@ impl App {
         let install = self.install_when_free();
         let card = self.sync_update_card();
         let face = self.sync_face_saved();
+        let share = (!frame).then(|| self.follow_share(Instant::now()));
         self.sync_clock();
-        let more = [shown, backdrop, desk, install, card, face];
+        let more = [shown, backdrop, desk, install, card, face, share.flatten()];
         if more.iter().all(Option::is_none) {
             return task;
         }
@@ -312,6 +313,7 @@ impl App {
                     self.focus.drag = None;
                     self.focus.note_drag = None;
                     self.home.press = None;
+                    self.share.room.pull = None;
                     if self.home.drag.is_some() {
                         return self.update(Msg::HomeRelease);
                     }
@@ -419,8 +421,7 @@ impl App {
                 self.side_query.clear();
                 self.side_search_open = false;
                 if t == Tab::LogTime && !self.c.logtime_setup_seen && self.modal.is_none() {
-                    self.logtime.step_changed_at = Instant::now();
-                    self.open(Modal::LogTimeSetup(LogTimeStep::HowItWorks));
+                    self.open(Modal::LogTimeSetup(LogTimeStep::Start));
                 }
                 if t == Tab::Focus {
                     self.ensure_focus_loaded();
@@ -545,13 +546,16 @@ impl App {
                 self.focus.trash_open = false;
                 self.focus.trash_armed = None;
             }
-            // Esc on the Share page cancels the PIN prompt, like its ×.
+            // Esc on the Share page closes what's open there, one thing at
+            // a time.
             Msg::Close
                 if self.modal.is_none()
                     && self.tab == Tab::Share
-                    && self.share.pin_target.is_some() =>
+                    && self.share.next_to_close().is_some() =>
             {
-                return self.update(Msg::SharePinCancel);
+                if let Some(close) = self.share.next_to_close() {
+                    return self.update(close);
+                }
             }
             // Esc on a new card is its Cancel. Only where it shows, and with
             // no more than a title in it: from another page, or with a
@@ -857,6 +861,7 @@ impl App {
             | Msg::PhoneStepBack
             | Msg::PhoneRemove
             | Msg::PhoneCancel
+            | Msg::PhoneAgain
             | Msg::PhoneUse(..)
             | Msg::PhoneEvent(..)
             | Msg::PhonePassChecked(..)
@@ -883,7 +888,6 @@ impl App {
             | Msg::ShareRefreshPeers
             | Msg::ShareAskSend(..)
             | Msg::SharePinChanged(..)
-            | Msg::SharePinCancel
             | Msg::ShareConfirmSend
             | Msg::ShareAccept(..)
             | Msg::ShareDecline(..)
@@ -900,7 +904,17 @@ impl App {
             | Msg::ShareRetry(..)
             | Msg::ShareTogglePeerSelect(..)
             | Msg::ShareClearPeerSelection
-            | Msg::ShareSendSelected => return self.handle_share(msg),
+            | Msg::ShareSendSelected
+            | Msg::SharePress(..)
+            | Msg::SharePull(..)
+            | Msg::ShareMenu(..)
+            | Msg::ShareTextDone
+            | Msg::ShareCodeTyped(..)
+            | Msg::ShareAnswer(..)
+            | Msg::ShareSeen(..)
+            | Msg::ShareHush
+            | Msg::ShareEveryone
+            | Msg::ShareTransfers => return self.handle_share(msg),
             Msg::Backdrop(at, image) => {
                 if self.backdrop.since == Some(at) {
                     self.backdrop.image = image;
@@ -916,6 +930,17 @@ impl App {
             Msg::Ask(ask) => return self.handle_ask(ask),
             Msg::AttendoResult(result) => {
                 self.attendo_result(result);
+                // The setup carries on by itself.
+                if self.attendo.view.linked
+                    && matches!(
+                        self.modal,
+                        Some(Modal::LogTimeSetup(
+                            LogTimeStep::Attendo | LogTimeStep::Week
+                        ))
+                    )
+                {
+                    self.modal = Some(Modal::LogTimeSetup(LogTimeStep::Done));
+                }
                 return self.attendo_tell();
             }
             Msg::SystemThemeChanged(mode) => match mode {

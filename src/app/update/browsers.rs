@@ -4,6 +4,7 @@ use super::super::vault_state::browser_title;
 use super::super::{
     notify, off_runtime, off_runtime_result, running_browsers, App, Guide, Modal, Msg,
 };
+use super::PASS_FIELD;
 use iced::Task;
 use sauron::vault::{self, Mode};
 use std::os::unix::fs::DirBuilderExt;
@@ -68,7 +69,7 @@ impl App {
         self.open(Modal::BrowserSetup(if self.c.browser_intro_seen {
             Guide::Choose
         } else {
-            Guide::Vault
+            Guide::Intro
         }));
     }
 
@@ -351,6 +352,11 @@ impl App {
             }
             Msg::GuideFolderChosen(result) => {
                 self.choosing_folder = false;
+                // Its window is the system's: the setup may have gone on, or
+                // closed, without it.
+                if self.busy || !matches!(self.modal, Some(Modal::BrowserSetup(Guide::Choose))) {
+                    return Task::none();
+                }
                 match result {
                     // Checked as any added folder is, against everything chosen so far.
                     Ok(Some(path)) => {
@@ -409,8 +415,7 @@ impl App {
             Msg::GuideBack => {
                 if let Some(Modal::BrowserSetup(step)) = self.modal {
                     let back = match step {
-                        Guide::Browsers => Guide::Vault,
-                        Guide::Choose => Guide::Browsers,
+                        Guide::Choose => Guide::Intro,
                         Guide::Check => Guide::Choose,
                         Guide::Password => Guide::Check,
                         other => other,
@@ -423,13 +428,13 @@ impl App {
                 let Some(Modal::BrowserSetup(step)) = self.modal else {
                     return Task::none();
                 };
-                if self.busy {
+                // Whatever the folder chooser is still asked for counts too.
+                if self.busy || (step == Guide::Choose && self.choosing_folder) {
                     return Task::none();
                 }
                 self.error.clear();
                 let next = match step {
-                    Guide::Vault => Guide::Browsers,
-                    Guide::Browsers => Guide::Choose,
+                    Guide::Intro => Guide::Choose,
                     Guide::Choose => {
                         if self.guide_picked.is_empty() && self.guide_folders.is_empty() {
                             return Task::none();
@@ -466,7 +471,7 @@ impl App {
                             return Task::none();
                         }
                         if !self.guide_open.is_empty() {
-                            self.error = "Close the browsers listed above first.".into();
+                            // Its button closes them instead.
                             return Task::none();
                         }
                         if self.has_encrypted_folders() {
@@ -480,6 +485,9 @@ impl App {
                     Guide::Working | Guide::Done => return Task::none(),
                 };
                 self.modal = Some(Modal::BrowserSetup(next));
+                if next == Guide::Password {
+                    return iced::widget::operation::focus(PASS_FIELD);
+                }
             }
             Msg::GuideDone(result) => {
                 self.busy = false;

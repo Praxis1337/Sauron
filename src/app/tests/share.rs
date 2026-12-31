@@ -442,6 +442,11 @@ fn a_dropped_send_to_several_posts_never_comes_back() {
     assert_eq!(code_box(&app), None);
     let (said, _) = app.share.banner.clone().unwrap();
     assert!(said.contains("c2r9p1, c2r9p2, c2r9p3"), "{said}");
+    // It's in your hand again, for nobody, and goes nowhere by itself.
+    assert_eq!(app.share.staged.len(), 1);
+    assert!(app.share.picks().is_empty());
+    assert!(sent(&mut cmds).is_empty());
+    let _ = app.update(Msg::ShareClearStaged);
     posts_around(&mut app, &[]);
     stage(&mut app, &home, "new.txt");
     let _ = app.update(Msg::ShareAskSend(post(4, true)));
@@ -511,10 +516,7 @@ fn a_post_already_asked_for_a_code_joins_the_send_to_several() {
     posts_around(&mut app, &[]);
     stage(&mut app, &home, "batch.pdf");
     let _ = app.update(Msg::ShareAskSend(post(4, true)));
-    for n in [1, 4] {
-        let _ = app.update(Msg::ShareTogglePeerSelect(post(n, true).ip));
-    }
-    let _ = app.update(Msg::ShareSendSelected);
+    let _ = app.update(Msg::SharePress(post(1, true).ip));
     assert_eq!(code_box(&app), Some("c2r9p4"));
     enter_code(&mut app);
     enter_code(&mut app);
@@ -633,9 +635,12 @@ fn a_pasted_snippet_keeps_its_lines() {
     let in_field = |app: &App| app.share.text_editor.text();
     assert!(app.share.text_input.is_empty() && in_field(&app).is_empty());
 
-    // A wrong code brings it back, in its field too.
+    // A wrong code: it's asked for again, and Cancel brings the text back,
+    // in its field too.
     let error = "Wrong code or interrupted handshake.".to_string();
     let _ = app.update(Msg::ShareEvent(ShareEvent::TransferFailed { id, error }));
+    assert!(code_box(&app).is_some());
+    let _ = app.update(Msg::ShareClearPeerSelection);
     assert_eq!(
         (&app.share.text_input, in_field(&app)),
         (&typed, typed.clone())
@@ -643,6 +648,7 @@ fn a_pasted_snippet_keeps_its_lines() {
 
     // Too much: cut at the limit.
     let _ = app.update(Msg::ShareClearStaged);
+    let _ = app.update(Msg::ShareToggleTextMode(true));
     paste_on_page(&mut app, &"é\n".repeat(MAX_TEXT_BYTES));
     let kept = app.share.text_input.len();
     assert!(
@@ -726,7 +732,14 @@ fn share_is_announced_only_while_its_page_is_on_screen() {
 #[test]
 fn share_code_confirmation_uses_the_visible_selection() {
     let (mut app, home) = home_app("share-confirm");
+    app.tab = Tab::Share;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut next = move || loop {
+        match rx.try_recv() {
+            Ok(ShareCmd::SetVisible(_)) => (),
+            other => return other,
+        }
+    };
     app.share.cmd = Some(tx.into());
     let peer = PeerInfo {
         host: "test".into(),
@@ -744,7 +757,7 @@ fn share_code_confirmation_uses_the_visible_selection() {
     let _ = app.update(Msg::ShareRemoveStaged(0));
     let _ = app.update(Msg::SharePinChanged("123456".into()));
     let _ = app.update(Msg::ShareConfirmSend);
-    assert!(rx.try_recv().is_err());
+    assert!(next().is_err());
     assert!(app.share.pin_target.is_none());
 
     let _ = app.update(Msg::ShareToggleTextMode(true));
@@ -758,7 +771,7 @@ fn share_code_confirmation_uses_the_visible_selection() {
     let _ = app.update(Msg::SharePinChanged("123456".into()));
     let _ = app.update(Msg::ShareConfirmSend);
     assert!(matches!(
-        rx.try_recv(),
+        next(),
         Ok(ShareCmd::SendText { text, .. }) if text == "corrected"
     ));
     fs::remove_dir_all(home).unwrap();
@@ -890,7 +903,7 @@ fn sending_files_keeps_the_text_and_the_other_way_round() {
         state: sauron::share::TransferState::WaitingAccept,
     }));
     type_text(&mut app, "kept");
-    let _ = app.update(Msg::ShareToggleTextMode(false));
+    let _ = app.update(Msg::ShareTextDone);
     stage(&mut app, &home, "second.pdf");
     let _ = app.update(Msg::ShareAskSend(post(1, true)));
     assert_eq!(sent(&mut cmds).len(), 2);

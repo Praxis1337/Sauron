@@ -19,25 +19,23 @@ fn a_setups_buttons_are_in_view_in_the_smallest_window() {
     let (mut app, home) = calm_app("setup-foot");
     app.window_size = SMALLEST;
     let steps = [
-        (Modal::PhoneSetup(PhoneStep::Security), "Continue"),
-        (Modal::PhoneSetup(PhoneStep::HowItWorks), "Continue"),
-        (Modal::PhoneSetup(PhoneStep::Password), "Done"),
+        (Modal::PhoneSetup(PhoneStep::Start), "Protect a folder"),
         (Modal::PhoneSetup(PhoneStep::Done), "Done"),
-        (Modal::LogTimeSetup(LogTimeStep::HowItWorks), "Next"),
-        (Modal::LogTimeSetup(LogTimeStep::Limitations), "Next"),
-        (
-            Modal::LogTimeSetup(LogTimeStep::WeekStart),
-            "Start tracking",
-        ),
-        (Modal::BrowserSetup(Guide::Vault), "Next"),
-        (Modal::BrowserSetup(Guide::Browsers), "Next"),
-        (Modal::BrowserSetup(Guide::Choose), "Next"),
-        (Modal::BrowserSetup(Guide::Check), "Next"),
+        (Modal::LogTimeSetup(LogTimeStep::Start), "Continue"),
+        (Modal::LogTimeSetup(LogTimeStep::Attendo), "Connect"),
+        (Modal::LogTimeSetup(LogTimeStep::Week), "Continue"),
+        (Modal::LogTimeSetup(LogTimeStep::Done), "Done"),
+        (Modal::BrowserSetup(Guide::Intro), "Continue"),
+        (Modal::BrowserSetup(Guide::Choose), "Continue"),
+        (Modal::BrowserSetup(Guide::Check), "Continue"),
         (Modal::BrowserSetup(Guide::Password), "Protect"),
         (Modal::BrowserSetup(Guide::Done), "Done"),
     ];
     for (step, name) in steps {
         app.modal = Some(step);
+        // With all there is to say on the page too.
+        app.ask.more = true;
+        app.follow_question(Instant::now(), false);
         app.opened = Instant::now() - Duration::from_secs(1);
         app.backdrop.since = Some(app.opened);
         let at = place(&app, name, SMALLEST);

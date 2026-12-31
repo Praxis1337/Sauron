@@ -118,33 +118,39 @@ fn logtime_first_time_setup_wizard_steps_and_persists() {
     assert!(!app.c.logtime_setup_seen);
     assert!(app.modal.is_none());
 
-    // First visit to Log time opens Step 1 of the animated setup wizard.
+    // First visit to Log time opens the setup.
     let _ = app.update(Msg::Tab(Tab::LogTime));
     assert!(matches!(
         app.modal,
-        Some(Modal::LogTimeSetup(LogTimeStep::HowItWorks))
+        Some(Modal::LogTimeSetup(LogTimeStep::Start))
     ));
     assert!(app.animating());
     let _ = app.view();
 
-    // Step 1 -> Step 2 (Limitations) -> Step 3 (WeekStart).
+    // What it is, then Attendo, then the week when Attendo is put off.
     let _ = app.update(Msg::LogTimeStepNext);
     assert!(matches!(
         app.modal,
-        Some(Modal::LogTimeSetup(LogTimeStep::Limitations))
+        Some(Modal::LogTimeSetup(LogTimeStep::Attendo))
     ));
     let _ = app.view();
 
     let _ = app.update(Msg::LogTimeStepNext);
     assert!(matches!(
         app.modal,
-        Some(Modal::LogTimeSetup(LogTimeStep::WeekStart))
+        Some(Modal::LogTimeSetup(LogTimeStep::Week))
     ));
     let _ = app.update(Msg::LogTimeSetWeekStart(6));
     assert_eq!(app.c.week_start, 6);
     let _ = app.view();
 
-    // Finishing marks logtime_setup_seen on disk and closes the wizard.
+    let _ = app.update(Msg::LogTimeStepNext);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::LogTimeSetup(LogTimeStep::Done))
+    ));
+
+    // Finishing marks logtime_setup_seen on disk and closes the setup.
     let _ = app.update(Msg::LogTimeSetupDone);
     assert!(app.modal.is_none());
     assert!(app.c.logtime_setup_seen);
@@ -161,7 +167,7 @@ fn logtime_first_time_setup_wizard_steps_and_persists() {
     let _ = app.update(Msg::LogTimeShowSetup);
     assert!(matches!(
         app.modal,
-        Some(Modal::LogTimeSetup(LogTimeStep::HowItWorks))
+        Some(Modal::LogTimeSetup(LogTimeStep::Start))
     ));
 
     std::fs::remove_dir_all(home).unwrap();

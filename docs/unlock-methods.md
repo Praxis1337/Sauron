@@ -19,7 +19,7 @@ Every encrypted folder can always be unlocked with your vault password. Every me
   - Sauron derives an encryption key via `HKDF-SHA256(phone_secret, salt)` and encrypts the vault password with **AES-256-GCM**, saving the record to `phone-key` inside the private vault folder.
   - The record is bound to the enrolled folders' key files (`gocryptfs.conf`), so changing the vault password automatically invalidates older phone records.
   - Adding or removing an encrypted folder changes that set too. The phone's secret is needed to re-bind the record, so Sauron removes the pairing instead and says "Folder set changed: pair your phone again in Settings"; the phone button disappears until you pair again.
-- **Unlock & autofill** ([`src/app/update/phone.rs`](../src/app/update/phone.rs), [`src/app/view/phone_setup.rs`](../src/app/view/phone_setup.rs)): Works anywhere Sauron asks for the vault password (unlocking folders, opening browsers, or filling the current password when changing it). To change the password, in Face unlock's settings and for anything that can't be undone, it only fills the field: the button is still pressed by hand (`phone_may_answer`). **Cancel** ends the request and closes the connection to the phone.
+- **Unlock & autofill** ([`src/app/update/phone.rs`](../src/app/update/phone.rs), [`src/app/view/ask/phone.rs`](../src/app/view/ask/phone.rs)): Works anywhere Sauron asks for the vault password (unlocking folders, opening browsers, or filling the current password when changing it). To change the password, in Face unlock's settings and for anything that can't be undone, it only fills the field: the button is still pressed by hand (`phone_may_answer`). **Cancel** ends the request and closes the connection to the phone. When the phone doesn't answer, the same page says why, and **Try again** shows a new code.
 
 ---
 
@@ -89,7 +89,7 @@ The saved face is checked while Sauron runs, whether or not anyone uses face unl
 | [`src/vault/phone.rs`](../src/vault/phone.rs) | AES-256-GCM + HKDF-SHA256 `phone-key` record storage and folder binding |
 | [`src/app/qr.rs`](../src/app/qr.rs) | In-app QR code canvas renderer |
 | [`src/app/update/phone.rs`](../src/app/update/phone.rs) | Phone setup, stale-event filtering, cancellation, and password autofill |
-| [`src/app/view/phone_setup.rs`](../src/app/view/phone_setup.rs) | Guided phone passkey setup wizard and live QR/Bluetooth status panel |
+| [`src/app/view/ask/phone.rs`](../src/app/view/ask/phone.rs) | Phone unlock's setup, and the page that follows the phone from the code to its approval |
 | [`src/face/mod.rs`](../src/face/mod.rs) | Face pipeline entry point, ONNX loader, haze detection, profile validation |
 | [`src/face/camera.rs`](../src/face/camera.rs) | V4L2 infrared camera capture and pixel format conversion |
 | [`src/face/clahe.rs`](../src/face/clahe.rs) | CLAHE contrast normalization |

@@ -2,7 +2,7 @@
 //! Confirm/Done flow of the password sheet.
 
 use super::super::vault_state::{LOCK_BUSY_RECHECK, LOCK_BUSY_WAIT};
-use super::super::view::ask::Step;
+use super::super::view::ask::{Pairing, Step};
 use super::super::{
     halo, off_runtime, off_runtime_result, App, FaceCheck, Modal, Msg, PhoneStep, Setup, UnlockHow,
 };
@@ -716,6 +716,7 @@ impl App {
                     // Checked before the phone is asked: with a wrong
                     // password, its new passkey would open nothing.
                     self.busy = true;
+                    self.ask.pairing = Some(Pairing::Checking);
                     self.error.clear();
                     let (paths, pass) = (self.p.clone(), self.pass.clone());
                     return Task::perform(

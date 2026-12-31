@@ -85,14 +85,6 @@ fn a_folder_no_longer_encrypted_leaves_the_list_for_good() {
 }
 
 #[test]
-fn a_second_scan_says_the_first_one_worked() {
-    let (scan, near) = sauron::phone::scan_words(true);
-    let first = sauron::phone::scan_words(false);
-    assert!(scan.contains("new code") && scan.contains("saved"));
-    assert!(near.starts_with("Almost done") && first.1 != near && first.0 != scan);
-}
-
-#[test]
 fn face_unlock_is_looked_at_again_after_a_password_change() {
     let (mut app, home) = calm_app("face-after-change");
     for changed_too in [false, true] {

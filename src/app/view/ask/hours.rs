@@ -266,10 +266,11 @@ impl App {
         // The same hours as the bars, the days Attendo hasn't read yet with
         // them; the count is its own.
         let hours = self.log_time_hours();
-        let (total, counted) = match hours.so_far {
-            Some((_, counted)) => (hours.week.total_secs, counted),
-            None => (report.total, report.counted),
+        let total = match hours.so_far {
+            Some(_) => hours.week.total_secs,
+            None => report.total,
         };
+        let counted = self.days_counted().unwrap_or(report.counted);
         let read = if report.as_of == today {
             format!("at {}", report.updated.format("%H:%M"))
         } else {
@@ -339,6 +340,13 @@ impl App {
             });
         }
         q
+    }
+
+    /// How many of its 7 days Attendo counted so far, with those it hasn't
+    /// read yet.
+    pub(super) fn days_counted(&self) -> Option<usize> {
+        let so_far = self.log_time_hours().so_far.map(|(_, counted)| counted);
+        so_far.or(self.attendo.view.report.as_ref().map(|r| r.counted))
     }
 
     /// "Your week": the goal, and the day it starts on.

@@ -4,7 +4,6 @@
 //! event's own timestamp) and derives sizes, colors and offsets from it.
 
 pub(super) mod ask;
-mod browser_setup;
 mod chrome;
 mod credits;
 mod dormant;
@@ -17,7 +16,6 @@ mod logtime;
 mod modals;
 mod monitor;
 mod palette;
-mod phone_setup;
 mod settings;
 mod share;
 mod slide;

@@ -1,5 +1,7 @@
 //! What each question says and offers, case by case.
 
+mod setups;
+
 use super::*;
 use crate::app::{halo, FaceCheck, PhoneFill, VaultPick};
 use sauron::vault::Mode;

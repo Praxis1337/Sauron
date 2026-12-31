@@ -28,6 +28,22 @@ pub(in crate::app::view) fn one_line<'a>(
         size,
         color,
         font,
+        fills: true,
+    })
+}
+
+/// The same, but what's after it in a row follows the last word.
+pub(in crate::app::view) fn one_line_then<'a>(
+    content: impl ToString,
+    size: f32,
+    color: Color,
+) -> El<'a> {
+    El::new(OneLine {
+        content: content.to_string(),
+        size,
+        color,
+        font: None,
+        fills: false,
     })
 }
 
@@ -36,6 +52,8 @@ struct OneLine {
     size: f32,
     color: Color,
     font: Option<Font>,
+    /// It takes all the width there is, whatever it says.
+    fills: bool,
 }
 
 /// What's drawn, and what it was worked out for.
@@ -112,6 +130,9 @@ impl Widget<Msg, Theme, Renderer> for OneLine {
             state.asked = Some((self.content.clone(), self.size, font, width));
         }
         let text = state.shown.min_bounds();
+        if !self.fills {
+            return Node::new(Size::new(text.width.min(width), text.height));
+        }
         Node::new(limits.resolve(Length::Fill, Length::Shrink, text))
     }
 
@@ -155,6 +176,7 @@ mod tests {
             size: 14.,
             color: Color::BLACK,
             font: None,
+            fills: true,
         };
         let text = line("Try Focus: attach the timer to a task");
         let whole = text.laid(text.content.clone(), Font::default()).min_width();

@@ -529,7 +529,8 @@ impl App {
         let minding = !self.hidden && used_lately() && (in_use || typed);
         self.busy
             || self.installing_helper
-            || self.phone.is_some()
+            // One that failed only waits to be asked again.
+            || self.phone.as_ref().is_some_and(|run| run.failed.is_none())
             || closing
             || minding
             || !self.browsers_to_lock.is_empty()

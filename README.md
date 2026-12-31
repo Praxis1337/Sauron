@@ -93,8 +93,8 @@ A cluster post isn't your computer. You sit down, log in, work, and leave it to 
 
 | Share | Eyes |
 | :---: | :---: |
-| <img src="assets/screenshots/share.png" width="420" alt="Share: posts nearby and the receive code" /> | <img src="assets/screenshots/eyes.png" width="420" alt="Eyes: a card of light to slide, and the time to the next break" /> |
-| Straight to another post, with a 6-digit code | Slide the light to dim the screen, and eye breaks |
+| <img src="assets/screenshots/share.png" width="420" alt="Share: the people nearby as lights around yours, and your code" /> | <img src="assets/screenshots/eyes.png" width="420" alt="Eyes: a card of light to slide, and the time to the next break" /> |
+| Press who gets it, type their 6-digit code | Slide the light to dim the screen, and eye breaks |
 
 <sub>Every name, number and file in these pictures is made up.</sub>
 
@@ -347,7 +347,7 @@ cargo test -j 2
 - **Have an idea?** Bring it to the same place. What students need on their posts decides what comes next.
 - **Want to write code?** Pull requests are welcome: features, fixes, tests and docs.
 
-Thanks to **SolarianStar** and everyone who has contributed. Interface icons are from [Tabler Icons](assets/icons/LICENSE). The wallpaper in the island animation is "Mirror" by Uday Nakade, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), with its colours and light changed.
+Thanks to **SolarianStar** and everyone who has contributed. Face unlock uses two recognition models by [InsightFace](https://github.com/deepinsight/insightface) (SCRFD and ArcFace), which InsightFace shares for non-commercial use. Interface icons are from [Tabler Icons](assets/icons/LICENSE). The wallpaper in the island animation is "Mirror" by Uday Nakade, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), with its colours and light changed.
 
 ---
 

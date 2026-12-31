@@ -31,6 +31,7 @@ mod reduce_motion;
 mod said_right;
 mod settings;
 mod share;
+mod share_room;
 mod shell;
 mod stopping;
 mod tasks_md;

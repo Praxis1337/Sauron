@@ -2,10 +2,16 @@
 # Blank lines and "#" comments are ignored; see MAINTAINERS.md for details.
 
 - Meet the island: the time and your hours, in the top bar. Click it for your month.
+- Share, all new: the people near you sit round your light. Press who gets it, type their code, and it goes.
 - Notifications: they now come out of the island, not GNOME. Turn it off in Settings, Island.
+- Eyes, much simpler: slide the light to dim the screen, or slide the time in the top bar.
 - Log time with Attendo: sign in to follow your counted days and your weekly goal.
 - Music in the island: see what plays, pause it or skip. It pauses by itself during calls.
 - Answer in place: Monitor alerts, eye-break reminders and Share offers, from the island.
+- Easier to set up: your phone, a browser and your weekly hours, one step at a time.
 - Face unlock: new models, quicker and more reliable. Enroll again from Vault to use them.
+- Vault: a file you save while its folder is being encrypted is kept, and a folder only says Locked when it is.
 - Vault: protected Chromium browsers run faster, and it tells you when encrypted files are missing.
-- A calmer look: the same soft glass and light across the app.
+- Share: empty folders arrive too, and it can save to a folder that is a link.
+- A calmer look: the same soft glass, light and buttons across the app.
+- Many fixes: more than 80 bugs are gone, and long notes open smoothly.

@@ -13,9 +13,7 @@ use std::time::Instant;
 pub struct LogTimeState {
     pub snap: Snapshot,
     pub shutdown: Option<ShutdownHandle>,
-    /// When the Log time setup step last changed (for gentle slide-in).
-    pub step_changed_at: Instant,
-    /// When `week_start` last changed (for the Step 3 live bar morph animation).
+    /// When `week_start` last changed (its bars move to their new places).
     pub week_changed_at: Instant,
     /// Selected timeline range (`None` = the session view).
     pub timeline_view: Option<TimelineView>,
@@ -67,7 +65,6 @@ impl LogTimeState {
         Self {
             snap,
             shutdown: None,
-            step_changed_at: now_inst,
             week_changed_at: now_inst,
             timeline_view: None,
             hover_bar: None,
@@ -197,40 +194,24 @@ impl App {
                     return self.open_log_sheet(sheet);
                 }
             }
-            Msg::LogTimeShowSetup => {
-                self.logtime.step_changed_at = Instant::now();
-                self.logtime.week_changed_at = Instant::now();
-                self.open(Modal::LogTimeSetup(LogTimeStep::HowItWorks));
-            }
+            Msg::LogTimeShowSetup => self.open(Modal::LogTimeSetup(LogTimeStep::Start)),
             Msg::LogTimeStepNext => {
-                if let Some(Modal::LogTimeSetup(step)) = self.modal {
-                    let next = match step {
-                        LogTimeStep::HowItWorks => Some(LogTimeStep::Limitations),
-                        LogTimeStep::Limitations => {
-                            self.logtime.week_changed_at = Instant::now();
-                            Some(LogTimeStep::WeekStart)
-                        }
-                        LogTimeStep::WeekStart => None,
-                    };
-                    if let Some(next_step) = next {
-                        self.logtime.step_changed_at = Instant::now();
-                        self.modal = Some(Modal::LogTimeSetup(next_step));
-                    } else {
-                        return self.handle_logtime(Msg::LogTimeSetupDone);
-                    }
-                }
+                let Some(Modal::LogTimeSetup(step)) = self.modal else {
+                    return Task::none();
+                };
+                let next = match step {
+                    // Attendo sets the week, once it's connected.
+                    LogTimeStep::Start if self.attendo.view.linked => LogTimeStep::Done,
+                    LogTimeStep::Start => LogTimeStep::Attendo,
+                    LogTimeStep::Attendo => LogTimeStep::Week,
+                    LogTimeStep::Week => LogTimeStep::Done,
+                    LogTimeStep::Done => return self.handle_logtime(Msg::LogTimeSetupDone),
+                };
+                self.modal = Some(Modal::LogTimeSetup(next));
             }
             Msg::LogTimeStepBack => {
-                if let Some(Modal::LogTimeSetup(step)) = self.modal {
-                    let prev = match step {
-                        LogTimeStep::HowItWorks => None,
-                        LogTimeStep::Limitations => Some(LogTimeStep::HowItWorks),
-                        LogTimeStep::WeekStart => Some(LogTimeStep::Limitations),
-                    };
-                    if let Some(prev_step) = prev {
-                        self.logtime.step_changed_at = Instant::now();
-                        self.modal = Some(Modal::LogTimeSetup(prev_step));
-                    }
+                if let Some(Modal::LogTimeSetup(LogTimeStep::Week)) = self.modal {
+                    self.modal = Some(Modal::LogTimeSetup(LogTimeStep::Attendo));
                 }
             }
             Msg::LogTimeSetupDone => {

@@ -46,6 +46,10 @@ pub enum Sign {
     Cup,
     Down,
     Pause,
+    Finger,
+    House,
+    /// Something to say: a speech bubble.
+    Talk,
 }
 
 impl Sign {
@@ -82,6 +86,9 @@ impl Sign {
             Sign::Cup => "M 6 9 L 16 9 L 16 14 C 16 16.21 14.21 18 12 18 L 10 18 C 7.79 18 6 16.21 6 14 L 6 9 Z M 16 10.5 L 17.5 10.5 C 18.6 10.5 19.5 11.4 19.5 12.5 C 19.5 13.6 18.6 14.5 17.5 14.5 L 16 14.5 M 9 6.5 L 9 4.5 M 13 6.5 L 13 4.5",
             Sign::Down => "M 12 4.5 L 12 15 M 8 11 L 12 15 L 16 11 M 5 19.5 L 19 19.5",
             Sign::Pause => "M 9 6 L 9 18 M 15 6 L 15 18",
+            Sign::Finger => "M 7 17.5 C 7.7 15.9 8 14.2 8 12 C 8 9.79 9.79 8 12 8 C 14.21 8 16 9.79 16 12 C 16 13.4 15.9 14.7 15.7 16 M 12 12 C 12 15 11.5 17.6 10.3 20 M 15 19.5 C 15.2 19 15.3 18.6 15.4 18.1 M 5 14.5 C 5.2 13.7 5.2 12.9 5.2 12 C 5.2 9.61 6.45 7.4 8.5 6.17 C 10.55 4.94 13.09 4.88 15.2 6 M 18.3 9.5 C 18.7 10.8 18.8 12.2 18.7 14",
+            Sign::House => "M 4 11.5 L 12 4.5 L 20 11.5 M 6.5 10 L 6.5 19 L 17.5 19 L 17.5 10 M 10.3 19 L 10.3 14 L 13.7 14 L 13.7 19",
+            Sign::Talk => "M 4 7 C 4 5.62 5.12 4.5 6.5 4.5 L 17.5 4.5 C 18.88 4.5 20 5.62 20 7 L 20 14 C 20 15.38 18.88 16.5 17.5 16.5 L 11 16.5 L 7 20 L 7 16.5 L 6.5 16.5 C 5.12 16.5 4 15.38 4 14 L 4 7 Z",
             Sign::Shield => "M 12 3 L 19.5 5.5 L 19.5 11.5 C 19.5 16.1 16.5 19.5 12 21.2 C 7.5 19.5 4.5 16.1 4.5 11.5 L 4.5 5.5 Z",
             Sign::Chat => "M 8.2 7.2 C 10.7 6.4 13.3 6.4 15.8 7.2 M 7 17.2 C 10.3 18.6 13.7 18.6 17 17.2 M 8.5 6 L 7.8 5 C 6 5.4 4.9 5.9 4.5 6.3 C 2.9 9.4 2.3 12.7 2.6 16.4 C 4.1 17.6 5.6 18.3 7.2 18.7 L 8.2 17 M 15.5 6 L 16.2 5 C 18 5.4 19.1 5.9 19.5 6.3 C 21.1 9.4 21.7 12.7 21.4 16.4 C 19.9 17.6 18.4 18.3 16.8 18.7 L 15.8 17 M 7.9 12.5 C 7.9 11.89 8.39 11.4 9 11.4 C 9.61 11.4 10.1 11.89 10.1 12.5 C 10.1 13.11 9.61 13.6 9 13.6 C 8.39 13.6 7.9 13.11 7.9 12.5 Z M 13.9 12.5 C 13.9 11.89 14.39 11.4 15 11.4 C 15.61 11.4 16.1 11.89 16.1 12.5 C 16.1 13.11 15.61 13.6 15 13.6 C 14.39 13.6 13.9 13.11 13.9 12.5 Z",
         }
@@ -164,6 +171,10 @@ pub struct Glow {
     pub level: f32,
     /// Reduce motion: it stays where it is, and only breathes at work.
     pub calm: bool,
+    /// How far out it goes: 1 around a question's sign.
+    pub reach: f32,
+    /// How much lower than its place it is.
+    pub down: f32,
 }
 
 /// How far from the middle its three spots are.
@@ -173,7 +184,9 @@ const BURST: f32 = 1.5;
 
 impl Glow {
     fn spots(&self, place: Place, t: f32, out: &mut Vec<Spot>) {
-        let (cx, cy) = (place.width / 2., place.cy);
+        let (cx, cy) = (place.width / 2., place.cy + self.down);
+        let ring = RING * self.reach;
+        let size = 62. * self.reach.min(1.35);
         let c = self.light.colours();
         // Opening, the spots swing round to their places.
         let (turn, apart, bright) = if self.working {
@@ -192,9 +205,9 @@ impl Glow {
         for (i, colour) in c.into_iter().enumerate() {
             let a = 0.95 + turn - i as f32 * apart;
             out.push(Spot::new(
-                cx + RING * a.cos(),
-                cy + RING * a.sin(),
-                62.,
+                cx + ring * a.cos(),
+                cy + ring * a.sin(),
+                size,
                 colour,
                 level,
             ));
@@ -243,6 +256,8 @@ pub fn on_card(place: Place, light: Light, dark: bool) -> Handle {
         since: 60.,
         level: 1.,
         calm: true,
+        reach: 1.,
+        down: 0.,
     };
     glow.spots(place, 0., &mut spots);
     halo::paint_whole(place, &spots, dark)
@@ -273,6 +288,8 @@ pub fn still(place: Place, light: Light, dark: bool) -> Handle {
                 since: 60.,
                 level: STEADY,
                 calm: true,
+                reach: 1.,
+                down: 0.,
             };
             self::light(place, &[glow], None, 0., dark)
         })
@@ -327,7 +344,10 @@ pub fn picture(sign: Sign, size: u16, blur: f32, ink: Color) -> Handle {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 31] = [
+    const ALL: [Sign; 34] = [
+        Sign::Finger,
+        Sign::House,
+        Sign::Talk,
         Sign::Person,
         Sign::Camera,
         Sign::Mic,
@@ -402,6 +422,8 @@ mod tests {
                 since,
                 level: 1.,
                 calm,
+                reach: 1.,
+                down: 0.,
             };
             alphas(&light(place, &[glow], None, 0., true)).1
         };

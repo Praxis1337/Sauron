@@ -1,5 +1,6 @@
 //! The questions Sauron asks in a popup (unlock, lock, remove, erase, face
-//! and phone unlock, Attendo): one shape for all of them. A sign in a soft
+//! and phone unlock, Attendo), and the setups that ask one thing at a time:
+//! one shape for all of them. A sign in a soft
 //! light, a centred title, a line or two, what it needs from you, then the
 //! clear button and the solid one last.
 //!
@@ -15,11 +16,19 @@
 //! - `watch`: your session, its areas, and alerts shown inside Sauron.
 //! - `updates`: looking for one, installing it, moving to Dev.
 //! - `hours`: Log time's day, the days Attendo counted, and your week.
+//! - `phone`: setting phone unlock up, and waiting for the phone.
+//! - `guide`: protecting browsers and folders.
+//! - `start`: Log time's first visit.
+//! - `setup`: what only the setups draw: dots, the phone's code, a week.
 
 mod about;
 mod draw;
+mod guide;
 mod hours;
 mod person;
+mod phone;
+mod setup;
+mod start;
 #[cfg(test)]
 mod tests;
 mod unlock;
@@ -68,6 +77,8 @@ pub enum AskMsg {
     SavedDays,
     /// Close it, from whatever page it's on (Esc goes back a page).
     Done,
+    /// Log time's setup: sign in to Attendo.
+    Connect,
 }
 
 /// Which page of a question with several is open.
@@ -111,6 +122,14 @@ pub(in crate::app) enum Ring {
     Check,
     /// The picture the camera took.
     Photo,
+    /// Nothing: only the light, behind the words.
+    Bare,
+    /// The code for the phone to scan.
+    Code,
+    /// A week's bars, from the day it starts on.
+    Week,
+    /// How many of the 7 days are counted.
+    Days(u8),
 }
 
 /// A field a question has, and what's typed in it.
@@ -122,6 +141,10 @@ pub(in crate::app) enum Typed {
     NewAgain,
     /// The word ERASE.
     Word,
+    /// The word DELETE.
+    Delete,
+    /// Where a folder is.
+    Path,
 }
 
 impl Typed {
@@ -132,6 +155,8 @@ impl Typed {
             Typed::New => "New password",
             Typed::NewAgain => "New password again",
             Typed::Word => "Type ERASE to confirm",
+            Typed::Delete => "Type DELETE to go on without one",
+            Typed::Path => "~/Private",
         }
     }
 
@@ -149,7 +174,11 @@ impl Typed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Mark {
     Sign(Sign),
+    /// The same, for a row there's nothing to do with now.
+    Faint(Sign),
     Number(u8),
+    /// A program's own icon.
+    Icon(PathBuf),
 }
 
 /// What stands at a row's end.
@@ -166,6 +195,10 @@ pub(in crate::app) enum End {
     Value(String),
     /// The same, with less and more beside it.
     Step(Msg, String, Msg),
+    /// A button of its own.
+    Button(Choice),
+    /// A cross, to take the row off.
+    Drop(Msg),
 }
 
 #[derive(Clone)]
@@ -210,6 +243,8 @@ type Names = Vec<(&'static str, Msg, bool)>;
 /// What a question needs or shows under its words.
 #[derive(Clone)]
 pub(in crate::app) enum Part {
+    /// What it is about: a sign, a few words, then a line or two.
+    Facts(Vec<(Sign, &'static str, String)>),
     Field(Typed),
     /// Folders, or files, by their paths.
     Paths(Sign, Vec<String>),
@@ -223,7 +258,7 @@ pub(in crate::app) enum Part {
     /// When a day's session was in use.
     Timeline(Box<super::logtime::Timeline>),
     Days(Vec<DayRow>),
-    /// A row of small choices under a name.
+    /// A row of small choices under a name (none: only the choices).
     Pick(&'static str, Names),
     /// The update's download, filling up.
     Download,
@@ -268,6 +303,17 @@ pub(in crate::app) struct Question {
     pub working: bool,
     /// Its title counts: a new number takes the old one's place at once.
     pub counts: bool,
+    /// A page of a setup: its sign and light are bigger, and its buttons
+    /// stay in view under what scrolls.
+    pub setup: bool,
+    /// How far along the setup is: the page's dot, of how many.
+    pub dots: Option<(u8, u8)>,
+    /// The height its sign has.
+    pub room: u16,
+    /// How soft its sign stays: something isn't there yet.
+    pub soft: u8,
+    /// It worked: the light opens out as it comes.
+    pub bloom: bool,
 }
 
 impl Question {
@@ -302,7 +348,59 @@ impl Question {
             red: false,
             working: false,
             counts: false,
+            setup: false,
+            dots: None,
+            room: draw::TOP,
+            soft: 0,
+            bloom: false,
         }
+    }
+
+    /// A page of a setup, `at` this dot of its `of`.
+    fn setup(
+        page: &'static str,
+        (at, of): (u8, u8),
+        sign: Sign,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            setup: true,
+            dots: Some((at, of)),
+            room: 150,
+            ..Self::new(page, sign, title, detail)
+        }
+    }
+
+    /// The first page of a setup: what it is about, and no sign.
+    fn about(
+        page: &'static str,
+        of: u8,
+        title: &str,
+        facts: Vec<(Sign, &'static str, String)>,
+    ) -> Self {
+        Self {
+            ring: Ring::Bare,
+            room: 0,
+            ..Self::setup(page, (0, of), Sign::Seal, title, "")
+        }
+        .part(Part::Facts(facts))
+    }
+
+    /// It isn't there yet: its sign waits out of focus.
+    fn soft(mut self, blur: u8) -> Self {
+        self.soft = blur;
+        self
+    }
+
+    /// The setup worked.
+    fn blooms(mut self) -> Self {
+        self.bloom = true;
+        self.lit(Light::Green)
+    }
+
+    fn has_buttons(&self) -> bool {
+        self.no.is_some() || self.mid.is_some() || self.yes.is_some()
     }
 
     /// There's more to say than what shows.
@@ -375,7 +473,12 @@ impl Question {
                 for line in lines {
                     match &mut line.end {
                         End::Go(msg) | End::Radio(_, msg) => *msg = None,
-                        End::Nothing | End::Switch(..) | End::Value(_) | End::Step(..) => (),
+                        End::Button(choice) => choice.msg = None,
+                        End::Nothing
+                        | End::Switch(..)
+                        | End::Value(_)
+                        | End::Step(..)
+                        | End::Drop(_) => (),
                     }
                 }
             }
@@ -398,6 +501,9 @@ impl Question {
             light: self.light,
             ink: self.ink,
             working: self.working,
+            room: self.room,
+            setup: self.setup,
+            soft: self.soft,
         }
     }
 
@@ -417,6 +523,21 @@ struct Look {
     light: Light,
     ink: Light,
     working: bool,
+    room: u16,
+    setup: bool,
+    soft: u8,
+}
+
+impl Look {
+    /// How far down the middle of its light is.
+    fn middle(&self) -> f32 {
+        let above = draw::EDGE + if self.setup { setup::DOTS } else { 0. };
+        match self.ring {
+            // Behind the title.
+            Ring::Bare => 60.,
+            _ => above + f32::from(self.room) / 2.,
+        }
+    }
 }
 
 /// The question on screen, and since when each part of it is so.
@@ -430,6 +551,9 @@ struct Shown {
     look_at: Instant,
     /// What the top showed before, and for how many seconds.
     from: Option<(Look, f32)>,
+    /// The setup's dot before this one, and since when it isn't.
+    dot_from: Option<u8>,
+    dot_at: Instant,
 }
 
 /// A question on its way out.
@@ -492,6 +616,19 @@ pub(in crate::app) struct Ask {
     pub face: Option<Result<bool, String>>,
     /// The keyring question was asked from the face unlock settings.
     pub from_face: bool,
+    /// Log time's setup: Attendo's sign-in was tried.
+    pub tried: bool,
+    /// Phone unlock's setup: what it's busy with, when it's its own work.
+    pub pairing: Option<Pairing>,
+}
+
+/// The work of phone unlock's setup, but for waiting for the phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Pairing {
+    /// Checking the password against the folders.
+    Checking,
+    /// The phone answered: sealing the password for it.
+    Sealing,
 }
 
 impl Ask {
@@ -508,6 +645,8 @@ impl Ask {
         self.users.clear();
         self.stuck = false;
         self.erase_days = false;
+        self.tried = false;
+        self.pairing = None;
         self.note.clear();
     }
 
@@ -542,11 +681,15 @@ impl Ask {
 }
 
 impl App {
-    /// What the open popup asks now, if it's a question. While a phone or a
-    /// face check stands in for one, it isn't.
+    /// What the open popup asks now, if it's a question. While Sauron waits
+    /// for the phone, that shows in its place; while a face check stands in
+    /// for one, it isn't.
     pub(in crate::app) fn question(&self) -> Option<Question> {
         let m = self.modal.as_ref()?;
-        if self.phone.is_some() || self.face_alone(m) {
+        if let Some(run) = &self.phone {
+            return Some(self.ask_phone(run));
+        }
+        if self.face_alone(m) {
             return None;
         }
         self.question_of(m)
@@ -588,6 +731,9 @@ impl App {
             Modal::LogTimeDay => self.ask_day(),
             Modal::LogTimeClock => self.ask_week(),
             Modal::LogTimeHistory { previous, index } => self.ask_attendo_days(*previous, *index),
+            Modal::PhoneSetup(step) => self.ask_phone_setup(*step),
+            Modal::BrowserSetup(step) => self.ask_guide(*step),
+            Modal::LogTimeSetup(step) => self.ask_start(*step),
             m if Self::is_alert(Some(m)) => self.ask_alert(m),
             _ => return None,
         };
@@ -637,7 +783,8 @@ impl App {
             }
         }
         let counting = self.ask.shown.as_ref().is_some_and(|s| s.now.counts);
-        if frame && !counting {
+        // The phone's words change when it takes long.
+        if frame && !counting && self.phone.is_none() {
             return;
         }
         let (Some(m), Some(q)) = (&self.modal, self.question()) else {
@@ -664,6 +811,10 @@ impl App {
                     s.from = Some((s.now.look(), lasted));
                     s.look_at = now;
                 }
+                if s.now.dots != q.dots {
+                    s.dot_from = s.now.dots.map(|(at, _)| at);
+                    s.dot_at = now;
+                }
                 s.of = of;
                 s.now = q;
             }
@@ -676,6 +827,8 @@ impl App {
                     words_at: now,
                     look_at: now,
                     from: None,
+                    dot_from: None,
+                    dot_at: now,
                 })
             }
         }

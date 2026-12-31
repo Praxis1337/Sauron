@@ -130,6 +130,7 @@ impl App {
         self.pending_grace_pass = Some(Zeroizing::new((*pass).clone()));
         self.busy = true;
         self.modal = Some(Modal::BrowserSetup(Guide::Working));
+        self.ask.had_phone = self.phone_enrolled;
         Task::perform(
             off_runtime_result("browser setup", move || {
                 if adding {

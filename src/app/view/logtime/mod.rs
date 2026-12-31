@@ -4,12 +4,10 @@
 //! - this file: the page (week bars, month calendar, Attendo row).
 //! - [`session`]: a day's timeline, in its popup (`ask::hours`).
 //! - [`sheets`]: the days of the week to choose from.
-//! - [`setup`]: the first-time setup popup.
 //! - [`drawings`]: the goal ring and the timeline bar (canvas drawings).
 
 mod drawings;
 mod session;
-mod setup;
 mod sheets;
 
 use super::{
@@ -37,7 +35,6 @@ use iced::{
 use sauron::logtime::{format_hm, WEEKDAY_NAMES};
 pub(in crate::app) use session::Timeline;
 pub(in crate::app::view) use sheets::week_days;
-use sheets::week_start_pills;
 
 fn offset(today: NaiveDate, start: u8) -> u32 {
     (today.weekday().num_days_from_monday() + 7 - u32::from(start % 7)) % 7

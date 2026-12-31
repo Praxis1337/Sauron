@@ -1,14 +1,16 @@
 //! Drawing a [`Question`]: one layout for all of them.
 
-use super::{App, AskMsg, Msg};
 use super::{
-    Choice, DayRow, End, Gone, Light, Line, Look, Mark, Names, Part, Question, Ring, Shown, Typed,
+    setup, Choice, DayRow, End, Gone, Light, Line, Look, Mark, Names, Part, Question, Ring, Shown,
+    Typed,
 };
-use crate::app::view::{modals::face, widgets::*, El};
+use super::{App, AskMsg, Modal, Msg};
+use crate::app::view::{modals::face, widgets::*, El, BAR};
 use crate::app::{
     halo,
     signs::{self, Glow, Sign},
 };
+use crate::icons::Icon;
 use crate::popup::balanced;
 use crate::theme::{
     alpha, boxed, button_paint, choose_fonts, entry_paint, fill, link_paint, mix, pad, rail, slim,
@@ -27,13 +29,16 @@ use std::time::Instant;
 /// How wide a question is, and its padding.
 pub(in crate::app::view) const WIDTH: f32 = 470.;
 const SIDE: f32 = 28.;
-const EDGE: f32 = 22.;
+pub(super) const EDGE: f32 = 22.;
 /// The room its sign has, or the running face check.
-const TOP: f32 = 114.;
+pub(super) const TOP: u16 = 114;
 const TOP_CHECK: f32 = 150.;
 /// How far down the light reaches.
 const LIT: f32 = 270.;
 const SIGN: u16 = 52;
+const SIGN_SETUP: u16 = 76;
+/// A setup's buttons, with the room around them.
+const FOOT: f32 = 18. + 38. + EDGE;
 /// The camera's picture.
 const PHOTO: f32 = 108.;
 /// The most letters on a line, by text size. (iced only centres single
@@ -78,13 +83,13 @@ fn faded(c: Color, left: f32) -> Color {
 }
 
 /// How a question shows at one moment.
-struct Pen {
-    k: Colors,
+pub(super) struct Pen {
+    pub k: Colors,
     /// How much of the whole is there.
-    left: f32,
+    pub left: f32,
     /// Its words, and its fields and buttons.
-    words: f32,
-    parts: f32,
+    pub words: f32,
+    pub parts: f32,
     /// Its fields and buttons can be used.
     live: bool,
 }
@@ -94,7 +99,7 @@ impl Pen {
         self.k.faded(self.words)
     }
 
-    fn part(&self) -> Colors {
+    pub fn part(&self) -> Colors {
         self.k.faded(self.parts)
     }
 
@@ -147,8 +152,14 @@ impl Pen {
     /// One of the rows of a list.
     fn line<'a>(&self, line: &Line, flip: impl Fn(&str) -> f32) -> El<'a> {
         let k = self.part();
-        let mark: El = match line.mark {
-            Mark::Sign(sign) => small_sign(sign, 22, if line.red { k.danger } else { k.accent }),
+        let mark: El = match &line.mark {
+            Mark::Sign(sign) => small_sign(*sign, 22, if line.red { k.danger } else { k.accent }),
+            Mark::Faint(sign) => small_sign(*sign, 22, k.tertiary),
+            Mark::Icon(file) => image(image::Handle::from_path(file))
+                .width(26)
+                .height(26)
+                .opacity(self.parts)
+                .into(),
             Mark::Number(n) => container(label(n, 12, k.text).font(ui_font(Weight::Semibold)))
                 .center(22)
                 .style(fill(k.control_fill, 11.))
@@ -200,6 +211,14 @@ impl Pen {
                     .spacing(4)
                     .align_y(Alignment::Center),
                 );
+                None
+            }
+            End::Button(choice) => {
+                inside = inside.push(self.button(Btn::Push, choice, None, 14));
+                None
+            }
+            End::Drop(msg) => {
+                inside = inside.push(icon_btn(k, Icon::X, 12, self.live.then(|| msg.clone())));
                 None
             }
             End::Go(msg) => {
@@ -322,6 +341,9 @@ impl Pen {
                     }),
             );
         }
+        if name.is_empty() {
+            return all.into();
+        }
         container(
             iced::widget::column![strong(name, 14, k.text), all]
                 .spacing(8)
@@ -393,7 +415,7 @@ impl App {
         shown.is_some_and(|s| s.since < s.page_at)
     }
 
-    /// The open question, `left` of its panel there.
+    /// The open question in its panel, `left` of it there.
     pub(in crate::app::view) fn ask_body<'a>(&self, k: Colors, q: &Question, left: f32) -> El<'a> {
         let still = Instant::now();
         let (words, parts) = match &self.ask.shown {
@@ -411,7 +433,39 @@ impl App {
             Some(Shown { look_at, from, .. }) => (*look_at, *from),
             None => (still, None),
         };
-        self.ask_draw(&pen, q, look_at, from, None)
+        let burst = q.bloom.then(|| look_at.elapsed().as_secs_f32());
+        self.ask_panel(&pen, q, look_at, from, burst)
+    }
+
+    /// What a question says, scrolled when it's taller than the window; a
+    /// setup's buttons stay in view under it.
+    fn ask_panel<'a>(
+        &self,
+        pen: &Pen,
+        q: &Question,
+        look_at: Instant,
+        from: Option<(Look, f32)>,
+        burst: Option<f32>,
+    ) -> El<'a> {
+        let body = scrollable(self.ask_draw(pen, q, look_at, from, burst))
+            .direction(slim())
+            .style(rail(pen.k.faded(pen.left)));
+        if !q.setup {
+            return body.into();
+        }
+        let foot: El = if q.has_buttons() {
+            container(self.ask_buttons(pen, q))
+                .padding(pad(18., SIDE, EDGE, SIDE))
+                .into()
+        } else {
+            Space::new().height(EDGE).into()
+        };
+        // The window less the popup's margins and its buttons.
+        let room = self.window_size.height - BAR - 44. - FOOT;
+        Column::new()
+            .push(container(body).max_height(room.max(120.)))
+            .push(foot)
+            .into()
     }
 
     fn ask_draw<'a>(
@@ -425,11 +479,16 @@ impl App {
         let check = (q.ring == Ring::Check)
             .then(|| self.face_now(pen.k.faded(pen.left)))
             .flatten();
-        let top = if check.is_some() { TOP_CHECK } else { TOP };
+        let top = if check.is_some() {
+            TOP_CHECK
+        } else {
+            f32::from(q.room)
+        };
+        let cy = q.look().middle();
         let place = halo::Place {
             width: WIDTH,
-            height: LIT,
-            cy: EDGE + top / 2.,
+            height: LIT.max(cy + 160.),
+            cy: if check.is_some() { EDGE + top / 2. } else { cy },
             spread: 1.,
         };
         let (light, ring) = match &check {
@@ -437,11 +496,13 @@ impl App {
             None => self.ask_top(pen, q, place, look_at, from, burst),
         };
         let k = pen.text();
-        let mut body =
-            Column::new()
-                .width(Length::Fill)
-                .push(ring)
-                .push(centred(&q.title, TITLE, 0., |s| serif(s, 25., k.text)));
+        let mut body = Column::new().width(Length::Fill);
+        if q.setup {
+            body = body.push(self.ask_dots(pen, q.dots));
+        }
+        let mut body = body
+            .push(ring)
+            .push(centred(&q.title, TITLE, 0., |s| serif(s, 25., k.text)));
         if !q.detail.is_empty() {
             body = body
                 .push(Space::new().height(6))
@@ -481,17 +542,25 @@ impl App {
                 }
             }
             for line in &q.more {
-                body = body
-                    .push(Space::new().height(9))
-                    .push(centred(line, SMALL, 2., |s| label(s, 13, k.secondary)));
+                // Under what a setup is about, in line with its words.
+                let line: El = if q.ring == Ring::Bare {
+                    let line = label(line, 13, k.secondary).width(Length::Fill);
+                    container(line)
+                        .padding(pad(0., 0., 0., signs::room(22) + 12.))
+                        .into()
+                } else {
+                    centred(line, SMALL, 2., |s| label(s, 13, k.secondary))
+                };
+                body = body.push(Space::new().height(9)).push(line);
             }
         }
-        if q.no.is_some() || q.mid.is_some() || q.yes.is_some() {
+        if q.has_buttons() && !q.setup {
             body = body
                 .push(Space::new().height(18))
                 .push(self.ask_buttons(pen, q));
         }
-        let body = body.padding(pad(EDGE, SIDE, EDGE, SIDE));
+        let below = if q.setup { 0. } else { EDGE };
+        let body = body.padding(pad(EDGE, SIDE, below, SIDE));
         face::over_light(light, place, pen.left, body)
     }
 
@@ -514,8 +583,15 @@ impl App {
             light: look.light,
             working: look.working,
             since,
-            level,
+            level: level * if look.ring == Ring::Bare { 0.75 } else { 1. },
             calm,
+            reach: match look.ring {
+                Ring::Code => 2.2,
+                Ring::Bare => 1.,
+                _ if look.setup => 1.45,
+                _ => 1.,
+            },
+            down: look.middle() - place.cy,
         };
         let mut glows = vec![glow(now, age, ease_out(x))];
         if let Some((was, lasted)) = from.filter(|_| x < 1.) {
@@ -523,19 +599,31 @@ impl App {
         }
         let light = signs::light(place, &glows, burst, self.t(), pen.k.dark);
 
-        let mut top = Stack::new().width(Length::Fill).height(TOP);
-        let circle = halo::Circle {
-            radius: signs::RING,
-            done: 0.,
-            k: pen.k.faded(0.6 * pen.left),
+        let mut top = Stack::new().width(Length::Fill).height(f32::from(now.room));
+        // Round a sign, as it comes in.
+        let ring = |look: Look| matches!(look.ring, Ring::Sign | Ring::Photo | Ring::Check);
+        let there = if !ring(now) {
+            0.
+        } else if from.is_some_and(|(was, _)| !ring(was)) {
+            ease_out(x)
+        } else {
+            1.
         };
-        let side = 2. * signs::RING + 6.;
-        top = top.push(
-            container(crate::layers::clean_canvas(
-                iced::widget::canvas(circle).width(side).height(side),
-            ))
-            .center(Length::Fill),
-        );
+        if there > 0. {
+            let radius = signs::RING * if now.setup { 1.45 } else { 1. };
+            let circle = halo::Circle {
+                radius,
+                done: 0.,
+                k: pen.k.faded(0.6 * pen.left * there),
+            };
+            let side = 2. * radius + 6.;
+            top = top.push(
+                container(crate::layers::clean_canvas(
+                    iced::widget::canvas(circle).width(side).height(side),
+                ))
+                .center(Length::Fill),
+            );
+        }
         let dark = pen.k.dark;
         let mut put = |look: Look, ink: Color, blur: f32, level: f32| {
             let shown: El = match (look.ring, &self.look_picture) {
@@ -544,9 +632,17 @@ impl App {
                     .height(PHOTO)
                     .opacity(level * pen.left)
                     .into(),
+                (Ring::Bare, _) => return,
+                (Ring::Code, _) => match self.phone.as_ref().and_then(|run| run.qr.as_ref()) {
+                    Some((width, modules)) => setup::code(*width, modules, level * pen.left),
+                    None => return,
+                },
+                (Ring::Week, _) => self.week_shape(pen.k.faded(level * pen.left)),
+                (Ring::Days(n), _) => setup::days(pen.k.faded(level * pen.left), n, age),
                 _ => {
-                    let side = signs::room(SIGN);
-                    image(signs::picture(look.sign, SIGN, blur, ink))
+                    let size = if look.setup { SIGN_SETUP } else { SIGN };
+                    let side = signs::room(size);
+                    image(signs::picture(look.sign, size, blur, ink))
                         .width(side)
                         .height(side)
                         .opacity(level * pen.left)
@@ -561,13 +657,16 @@ impl App {
         match from.map(|(was, _)| was) {
             // The same sign: at most its colour changes.
             Some(was) if was.sign == now.sign && was.ring == now.ring => {
-                put(now, mix(was.ink.ink(dark), ink, y), 0., 1.);
+                let (a, b) = (f32::from(was.soft), f32::from(now.soft));
+                put(now, mix(was.ink.ink(dark), ink, y), a + (b - a) * y, 1.);
             }
             was => {
                 if let Some(was) = was.filter(|_| y < 1.) {
-                    put(was, was.ink.ink(dark), SOFT * y, 1. - ease_out(y));
+                    let soft = f32::from(was.soft).max(SOFT * y);
+                    put(was, was.ink.ink(dark), soft, 1. - ease_out(y));
                 }
-                put(now, ink, SOFT * (1. - y).powi(2), ease_out(y));
+                let soft = f32::from(now.soft).max(SOFT * (1. - y).powi(2));
+                put(now, ink, soft, ease_out(y));
             }
         }
         (light, top.into())
@@ -576,6 +675,7 @@ impl App {
     fn ask_part<'a>(&self, pen: &Pen, q: &Question, part: &Part) -> El<'a> {
         let k = pen.part();
         let (gap, shown): (f32, El) = match part {
+            Part::Facts(facts) => (20., pen.about(facts)),
             Part::Field(typed) => (12., self.ask_field(pen, q, *typed)),
             Part::Paths(sign, paths) => {
                 let chip = |path: &String| -> El<'a> {
@@ -631,6 +731,7 @@ impl App {
                 let rows = days.iter().map(|day| pen.day(day));
                 (8., Column::with_children(rows).spacing(1).into())
             }
+            Part::Pick("", names) => (16., pen.pick("", names)),
             Part::Pick(name, names) => (7., pen.pick(name, names)),
             Part::Download => {
                 let bar = container(self.install_bar(k)).width(260);
@@ -650,18 +751,33 @@ impl App {
             Typed::Password | Typed::New => (&self.pass, Msg::Pass),
             Typed::Current => (&self.current_password, Msg::CurrentPassword),
             Typed::NewAgain => (&self.again, Msg::Again),
-            Typed::Word => (&self.erase_confirm, Msg::EraseText),
+            Typed::Word | Typed::Delete => (&self.erase_confirm, Msg::EraseText),
+            Typed::Path => (&self.dir, Msg::Path),
         };
         let value = if pen.live { value } else { "" };
         let free = pen.live && !q.working && (!self.busy || self.password_can_wait());
         let phone = typed
             .fill()
-            .filter(|_| self.phone_enrolled && self.has_encrypted_folders());
+            .filter(|_| self.phone_enrolled && self.has_encrypted_folders())
+            // Not while pairing one.
+            .filter(|_| !matches!(self.modal, Some(Modal::PhoneSetup(_))));
+        // The button inside it, at the right: how much room it takes.
+        let add = typed == Typed::Path;
+        let inside = match phone {
+            Some(_) => 122.,
+            None if add => 66.,
+            None => 14.,
+        };
+        let sent = if add {
+            (!self.dir.trim().is_empty()).then_some(Msg::GuideAddTyped)
+        } else {
+            q.yes.as_ref().and_then(|yes| yes.msg.clone())
+        };
         let mut input = text_input(typed.name(), value)
             .size(14)
-            .secure(typed != Typed::Word)
+            .secure(!matches!(typed, Typed::Word | Typed::Delete | Typed::Path))
             .line_height(iced::widget::text::LineHeight::Absolute(20.into()))
-            .padding(pad(11., if phone.is_some() { 122. } else { 14. }, 11., 14.))
+            .padding(pad(11., inside, 11., 14.))
             .style(move |theme: &Theme, status| {
                 let mut style = entry_paint(k)(theme, status);
                 if let Background::Color(c) = style.background {
@@ -674,41 +790,46 @@ impl App {
                 style.value = faded(style.value, left);
                 style
             });
-        if matches!(typed, Typed::Password | Typed::Current) {
+        // The setup's first password is a new one, and the first field there.
+        let first = typed == Typed::New && matches!(self.modal, Some(Modal::BrowserSetup(_)));
+        if first || matches!(typed, Typed::Password | Typed::Current) {
             input = input.id(crate::app::update::PASS_FIELD);
         }
         if free {
-            input = input
-                .on_input(send)
-                .on_submit_maybe(q.yes.as_ref().and_then(|yes| yes.msg.clone()));
+            input = input.on_input(send).on_submit_maybe(sent.clone());
         }
-        let Some(fill) = phone else {
-            return input.into();
+        let (name, press) = match phone {
+            Some(fill) => ("Use phone", Some(Msg::PhoneUse(fill))),
+            None if add => ("Add", sent),
+            None => return input.into(),
         };
         let p = pen.part();
-        let ready = free && !self.busy;
-        let ink = faded(p.text, if ready { 1. } else { 0.4 });
-        let ask = button(
-            row![
-                small_sign(Sign::Phone, 17, ink),
-                text("Use phone").size(13).font(ui_font(Weight::Semibold)),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center),
-        )
-        .on_press_maybe(ready.then_some(Msg::PhoneUse(fill)))
-        .height(32)
-        .padding(pad(5., 11., 5., 7.))
-        .style(move |theme: &Theme, status| {
-            let mut style = button_paint(k, Btn::Push)(theme, status);
-            if let Some(Background::Color(c)) = style.background {
-                style.background = Some(faded(c, left).into());
-            }
-            style.text_color = ink;
-            style.border.width = 0.;
-            style.border.radius = 9.into();
-            style
-        });
+        let press = press.filter(|_| free && !self.busy);
+        let ink = faded(p.text, if press.is_some() { 1. } else { 0.4 });
+        let mut words = Row::new().spacing(4).align_y(Alignment::Center);
+        if !add {
+            words = words.push(small_sign(Sign::Phone, 17, ink));
+        }
+        let words = words.push(text(name).size(13).font(ui_font(Weight::Semibold)));
+        let ask = button(words)
+            .on_press_maybe(press)
+            .height(32)
+            .padding(pad(
+                if add { 7. } else { 5. },
+                11.,
+                5.,
+                if add { 11. } else { 7. },
+            ))
+            .style(move |theme: &Theme, status| {
+                let mut style = button_paint(k, Btn::Push)(theme, status);
+                if let Some(Background::Color(c)) = style.background {
+                    style.background = Some(faded(c, left).into());
+                }
+                style.text_color = ink;
+                style.border.width = 0.;
+                style.border.radius = 9.into();
+                style
+            });
         Stack::new()
             .push(input)
             .push(
@@ -794,17 +915,14 @@ impl App {
             gone.at - std::time::Duration::from_secs(5)
         };
         let burst = gone.worked.then(|| gone.at.elapsed().as_secs_f32());
-        let body = self.ask_draw(&pen, &gone.was, at, from, burst);
         // As it was while open: one taller than the window isn't squeezed,
         // and stays scrolled where it was (iced keeps that by its place).
         // One that worked starts again from its top, where its tick is.
-        let body = scrollable(body)
-            .direction(slim())
-            .style(rail(k.faded(left)));
+        let body = self.ask_panel(&pen, &gone.was, at, from, burst);
         let body: El = if gone.worked {
             Column::new().push(body).into()
         } else {
-            body.into()
+            body
         };
         Some(self.leaving_panel(k, left, WIDTH, body))
     }

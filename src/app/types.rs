@@ -220,6 +220,8 @@ pub enum Msg {
     PhoneRemove,
     PhoneUse(PhoneFill),
     PhoneCancel,
+    /// It didn't work: ask the phone once more.
+    PhoneAgain,
     /// Progress and the result from the phone, for run `u64`.
     PhoneEvent(u64, sauron::phone::Event),
     /// The password typed to pair a phone opens the folders (or why not).
@@ -476,7 +478,6 @@ pub enum Msg {
     ShareRefreshPeers,
     ShareAskSend(sauron::share::PeerInfo),
     SharePinChanged(String),
-    SharePinCancel,
     ShareConfirmSend,
     ShareAccept(u64),
     ShareDecline(u64),
@@ -494,6 +495,24 @@ pub enum Msg {
     ShareTogglePeerSelect(std::net::IpAddr),
     ShareClearPeerSelection,
     ShareSendSelected,
+    /// Somebody in the room was pressed.
+    SharePress(std::net::IpAddr),
+    /// Your light is pulled to there; None lets go.
+    SharePull(Option<iced::Point>),
+    /// Open this menu, or close it. None: something else was pressed.
+    ShareMenu(Option<super::room::Menu>),
+    /// The text is written: hold it.
+    ShareTextDone,
+    /// The code being typed; the sixth number sends.
+    ShareCodeTyped(String),
+    /// Take the offer under your light, or not.
+    ShareAnswer(u64, bool),
+    /// How this transfer ended was read.
+    ShareSeen(u64),
+    /// The line about Share was read.
+    ShareHush,
+    ShareEveryone,
+    ShareTransfers,
     Attendo(super::attendo::Command),
     /// Disconnect Attendo, asking first whether to keep the imported hours.
     AttendoAskDisconnect,
@@ -622,11 +641,9 @@ pub struct BrowserInfo {
 /// The steps of the browser protection setup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Guide {
-    /// How encrypted folders work.
-    Vault,
-    /// What a browser profile holds, and how a protected browser behaves.
-    Browsers,
-    /// Which browsers to protect.
+    /// What it is, and what to know first.
+    Intro,
+    /// What to protect.
     Choose,
     /// Room on disk, where the originals go, and browsers to close.
     Check,
@@ -637,28 +654,28 @@ pub(super) enum Guide {
     Done,
 }
 
-/// The steps of the iOS-style phone passkey setup menu.
+/// The steps of the phone unlock setup. Waiting for the phone comes between
+/// the last two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PhoneStep {
-    /// Why a phone passkey keeps the password safe from the workstation.
-    Security,
-    /// How QR scanning, Bluetooth proximity and the encrypted tunnel work.
-    HowItWorks,
+    /// What it is, and what to know first.
+    Start,
     /// Confirm the current folder password before pairing.
     Password,
     /// Paired and ready to use.
     Done,
 }
 
-/// The 3 steps of the first-time Log time setup wizard.
+/// The steps of Log time's first visit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LogTimeStep {
-    /// How active-time tracking and lock subtraction work.
-    HowItWorks,
-    /// Honest limitations (no Intra backfill, needs Sauron running).
-    Limitations,
-    /// Choose the first day of the 7-day Log time week.
-    WeekStart,
+    /// What it counts, and where that's kept.
+    Start,
+    /// Sign in to Attendo, or not now.
+    Attendo,
+    /// Without Attendo: the day the week starts on.
+    Week,
+    Done,
 }
 
 /// Selected item in the Vault split inspector.
@@ -695,7 +712,11 @@ pub(super) struct PhoneRun {
     pub(super) salt: [u8; 32],
     pub(super) qr: Option<(usize, Vec<bool>)>,
     pub(super) stage: sauron::phone::Stage,
-    pub(super) status: String,
+    pub(super) stage_at: Instant,
+    /// How many codes it has shown: some phones need a second one.
+    pub(super) codes: u8,
+    /// It's over, and why it didn't work.
+    pub(super) failed: Option<String>,
 }
 
 /// What a face check is for; picks its words.
@@ -956,6 +977,10 @@ pub(super) enum Modal {
     BrowserSetup(Guide),
     /// Enroll the Cluster Share folder into the gocryptfs Vault.
     ShareVaultEnroll(PathBuf),
+    /// Everybody on Share, to look for and pick.
+    ShareEveryone,
+    /// What was sent and received.
+    ShareTransfers,
     /// A new release is available (details in `App::update_release`).
     Update,
     /// PRAXIS Club Discord invite for contributing, feature requests, and bug reports.

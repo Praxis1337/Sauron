@@ -45,13 +45,12 @@ When a browser is protected, [`src/browsers/launchers.rs`](../src/browsers/launc
 
 ## 4. Guided Browser Protection Setup
 
-The multi-step wizard (`Guide` enum in [`src/app/types.rs`](../src/app/types.rs)) walks the user through:
-1. **Vault** — How encrypted folders work.
-2. **Browsers** — What a browser profile stores and how protected launching works.
-3. **Choose** — Pick installed browsers (with background profile size measurement) and optional extra folders.
-4. **Check** — Disk space plan, backup location, and live detection of running browsers (with a one-click **Close browsers** action via `browsers::close`).
-5. **Password** — Enter/confirm the vault password.
-6. **Working → Done** — Encrypts the selected profiles, syncs `.desktop` launchers, and shows any backup notes.
+The setup (`Guide` enum in [`src/app/types.rs`](../src/app/types.rs)) shows one thing at a time:
+1. **Intro** — What protecting does, and what to know first.
+2. **Choose** — Pick installed browsers (with background profile size measurement) and folders, from the file chooser or by typing a path.
+3. **Check** — Whether there's room and what becomes of the originals. A browser that's running comes first: **Close Firefox** closes it (`browsers::close`). With no room for a backup, it goes on only once DELETE is typed.
+4. **Password** — Enter the vault password, or choose one the first time.
+5. **Working → Done** — Encrypts the selected profiles, syncs `.desktop` launchers, and says where the backup is. If the phone has to be paired again, **Pair phone** is there.
 
 When folders are already encrypted, the guide adds the new profiles beside them (`vault::add_folders`): only the new ones are encrypted and opened, and items already open (a running browser included) or locked stay as they are. Locked items don't stop the guide; only an old-style vault does. Phone and face unlock follow the new folder set as described in [Unlock Methods](unlock-methods.md).
 
@@ -68,5 +67,5 @@ When folders are already encrypted, the guide adds the new profiles beside them 
 | [`src/main.rs`](../src/main.rs) | `--browser <id>` launcher entry point (`open_browser`) |
 | [`src/app/subscriptions.rs`](../src/app/subscriptions.rs) | `browser_watch` subscription for auto-locking on browser close |
 | [`src/app/update/browsers.rs`](../src/app/update/browsers.rs) | Guided setup state machine, `OpenBrowser`, `BrowserClosed`, `BrowserLocked` handlers |
-| [`src/app/view/browser_setup.rs`](../src/app/view/browser_setup.rs) | Guided browser protection wizard UI |
+| [`src/app/view/ask/guide.rs`](../src/app/view/ask/guide.rs) | The setup's pages |
 | [`src/app/appicon.rs`](../src/app/appicon.rs) | Resolves desktop icon paths for installed browsers |

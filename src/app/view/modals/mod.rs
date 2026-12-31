@@ -6,8 +6,8 @@
 //! - [`face`]: the face check, its unlock sheet and the camera warning.
 //!
 //! Other popups live with their pages: Log time's in `logtime`, updates in
-//! `updates`, the area status in `monitor`, and
-//! the guided setups in `phone_setup`, `face_setup` and `browser_setup`.
+//! `updates`, the area status in `monitor`, face unlock's setup in
+//! `face_setup`, and the questions and other setups in `ask`.
 
 pub(super) mod face;
 mod focus_task;
@@ -82,21 +82,10 @@ impl App {
         // Its light goes to the sheet's edges, so it pads itself.
         let face_setup = matches!(m, Modal::FaceSetup(_)) && self.phone.is_none();
         // A question fades in and out by itself, over its own light.
-        let asks = if self.phone.is_none() {
-            self.asks()
-        } else {
-            None
-        };
+        let asks = self.asks();
         let t = self.popup_come(m, face_setup, asks.is_some());
         let (content, width, pad) = match &asks {
-            Some(q) => (
-                scrollable(self.ask_body(k, q, t))
-                    .direction(slim())
-                    .style(rail(k))
-                    .into(),
-                super::ask::WIDTH,
-                0,
-            ),
+            Some(q) => (self.ask_body(k, q, t), super::ask::WIDTH, 0),
             None => self.sheet_inside(k.faded(t), m),
         };
         // The island's glass, over the blurred page.
@@ -137,24 +126,19 @@ impl App {
     fn sheet_inside(&self, k: Colors, m: &Modal) -> (El<'_>, f32, u16) {
         let face_setup = matches!(m, Modal::FaceSetup(_)) && self.phone.is_none();
         let face_alone = self.face_alone(m);
-        let body = match (&self.phone, m) {
-            (Some(run), _) => self.phone_panel(k, run),
-            (None, m) => match m {
-                Modal::LogTimeSetup(step) => self.logtime_setup(k, *step),
-                Modal::PhoneSetup(step) => self.phone_setup(k, *step),
-                Modal::FaceSetup(step) => self.face_setup(k, *step),
-                Modal::BrowserSetup(step) => self.browser_setup(k, *step),
-                Modal::FocusTask(id) => self.focus_task_form(k, *id),
-                _ if face_alone => self.face_sheet(k),
-                _ => Space::new().into(),
-            },
+        let body = match m {
+            Modal::FaceSetup(step) => self.face_setup(k, *step),
+            Modal::FocusTask(id) => self.focus_task_form(k, *id),
+            Modal::ShareEveryone => self.share_everyone(k),
+            Modal::ShareTransfers => self.share_transfers(k),
+            _ if face_alone => self.face_sheet(k),
+            _ => Space::new().into(),
         };
         let (width, pad) = match m {
             Modal::FocusTask(_) => (680., 26),
+            Modal::ShareEveryone | Modal::ShareTransfers => (super::share::LISTS_WIDTH, 22),
             _ if face_setup => (super::face_setup::SETUP_WIDTH, 0),
             _ if face_alone => (face::FACE_WIDTH, 0),
-            Modal::BrowserSetup(_) => (580., FORM_PAD),
-            Modal::PhoneSetup(_) | Modal::LogTimeSetup(_) => (500., FORM_PAD),
             _ => (FORM_WIDTH, FORM_PAD),
         };
         // Its scrollbar goes in the room beside the words, never over them.
@@ -235,14 +219,7 @@ impl App {
     /// The close row of the popups that can grow taller than the window,
     /// with its height. sheet() draws it outside the scrolling body.
     fn sheet_footer(&self, k: Colors, m: &Modal) -> Option<(El<'_>, f32)> {
-        // A phone unlock shows its own panel in place of the popup's body.
-        if self.phone.is_some() {
-            return None;
-        }
         match m {
-            Modal::PhoneSetup(step) => foot(self.phone_setup_foot(k, *step)),
-            Modal::LogTimeSetup(step) => foot(self.logtime_setup_foot(k, *step)),
-            Modal::BrowserSetup(step) => foot(self.browser_setup_foot(k, *step)?),
             Modal::FocusTask(id) => {
                 use crate::app::update::focus::FocusMsg;
                 self.focus.task(*id)?;
@@ -298,9 +275,8 @@ impl App {
             "Current password" => Some(PhoneFill::Current),
             _ => None,
         };
-        let pairing = matches!(self.modal, Some(Modal::PhoneSetup(_)));
         match fill {
-            Some(fill) if self.phone_enrolled && self.has_encrypted_folders() && !pairing => row![
+            Some(fill) if self.phone_enrolled && self.has_encrypted_folders() => row![
                 container(input).width(Length::Fill),
                 btn(
                     k,
@@ -315,39 +291,6 @@ impl App {
             .into(),
             _ => input,
         }
-    }
-
-    /// Whether a password can be sent now. It can while its camera is
-    /// stopping.
-    pub(super) fn password_sent(&self) -> bool {
-        !self.busy || (self.password_can_wait() && !self.confirm_waiting)
-    }
-
-    pub(super) fn buttons<'a>(
-        &self,
-        k: Colors,
-        cancel: (&str, Msg),
-        confirm: (&str, Btn, Msg),
-    ) -> El<'a> {
-        row![
-            fill_w(),
-            btn(
-                k,
-                Btn::Push,
-                None,
-                cancel.0,
-                (!self.busy).then_some(cancel.1)
-            ),
-            btn(
-                k,
-                confirm.1,
-                None,
-                confirm.0,
-                self.password_sent().then_some(confirm.2)
-            ),
-        ]
-        .spacing(8)
-        .into()
     }
 }
 

@@ -28,7 +28,6 @@ use libwebauthn::transport::hybrid::qr_code_device::{
 };
 use libwebauthn::transport::{Channel as _, ChannelSettings, Device};
 use libwebauthn::webauthn::WebAuthn;
-use libwebauthn::UvUpdate;
 use serde_bytes::ByteBuf;
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
@@ -85,8 +84,6 @@ pub enum Event {
     Qr(String),
     /// Handshake phase for the live visual stage.
     Stage(Stage),
-    /// Where things stand, in words.
-    Status(String),
     Paired(Result<Paired, String>),
     Secret(Result<Zeroizing<[u8; 32]>, String>),
 }
@@ -96,7 +93,6 @@ impl std::fmt::Debug for Event {
         match self {
             Event::Qr(_) => f.write_str("Qr"),
             Event::Stage(s) => write!(f, "Stage({s:?})"),
-            Event::Status(s) => write!(f, "Status({s})"),
             Event::Paired(r) => write!(f, "Paired(ok: {})", r.is_ok()),
             Event::Secret(r) => write!(f, "Secret(ok: {})", r.is_ok()),
         }
@@ -129,16 +125,13 @@ pub fn start(job: Job, send: impl Fn(Event) + Send + Sync + 'static) -> oneshot:
                 }
             };
             runtime.block_on(until_dropped(dropped, async {
-                let report = send.clone();
-                let status = move |s: &str| report(Event::Status(s.into()));
                 match job {
                     Job::Pair { salt, user } => {
-                        let result = within(pair(&salt, &user, &send, &status)).await;
+                        let result = within(pair(&salt, &user, &send)).await;
                         send(Event::Paired(result));
                     }
                     Job::Secret { credential, salt } => {
-                        let result =
-                            within(secret(&credential, &salt, false, &send, &status)).await;
+                        let result = within(secret(&credential, &salt, &send)).await;
                         send(Event::Secret(result));
                     }
                 }
@@ -170,68 +163,38 @@ async fn available() -> Result<(), String> {
     }
 }
 
-/// The words beside a code, and once Sauron looks for the phone. Some phones
-/// need a second code to finish: its words say the first one worked.
-pub fn scan_words(second: bool) -> (&'static str, &'static str) {
-    if second {
-        (
-            "Almost done: your phone saved the passkey. Scan this new code to finish.",
-            "Almost done: looking for your phone nearby. Scan the new code if you haven’t.",
-        )
-    } else {
-        (
-            "Scan the code with your phone's camera.",
-            "Looking for your phone nearby…",
-        )
-    }
-}
-
-/// Show a QR code and wait for the phone to connect. `second`: it's the one
-/// that finishes a pairing.
+/// Show a QR code and wait for the phone to connect.
 async fn connect(
     hint: QrCodeOperationHint,
-    second: bool,
     send: &std::sync::Arc<impl Fn(Event) + Send + Sync + 'static>,
-    status: &(impl Fn(&str) + Clone + Send + 'static),
 ) -> Result<(PxpQrCodeDevice, HybridChannel), String> {
     available().await?;
     let mut device = PxpQrCodeDevice::new_transient(hint, PxpTransports::CloudAssistedOrLocal)
         .map_err(|e| format!("Phone unlock couldn't start ({e:?})."))?;
     send(Event::Qr(device.qr_code.to_string()));
     send(Event::Stage(Stage::Qr));
-    let (scan, near) = scan_words(second);
-    status(scan);
     let channel = device
         .channel(ChannelSettings::default())
         .await
         .map_err(|e| format!("Couldn't reach your phone ({e:?}). Keep Bluetooth on, on the phone, and stay near this computer."))?;
     let mut updates = channel.get_ux_update_receiver();
-    let status = status.clone();
     let stage_send = send.clone();
     tokio::spawn(async move {
         while let Ok(update) = updates.recv().await {
             // `ProximityCheck` fires while waiting for the phone to scan and
             // start advertising, so the QR code must stay visible until
             // `Connecting` confirms the phone was heard over Bluetooth.
-            let (stage, words) = match update {
-                HybridUxUpdate::PxpUpdate(PxpUpdate::ProximityCheck) => (Stage::Qr, near),
-                HybridUxUpdate::PxpUpdate(PxpUpdate::Connecting) => {
-                    (Stage::Connecting, "Connecting to your phone…")
+            let stage = match update {
+                HybridUxUpdate::PxpUpdate(PxpUpdate::ProximityCheck) => Stage::Qr,
+                HybridUxUpdate::PxpUpdate(PxpUpdate::Connecting | PxpUpdate::Authenticating) => {
+                    Stage::Connecting
                 }
-                HybridUxUpdate::PxpUpdate(PxpUpdate::Authenticating) => {
-                    (Stage::Connecting, "Securing the connection…")
+                HybridUxUpdate::PxpUpdate(PxpUpdate::Connected) | HybridUxUpdate::UvUpdate(_) => {
+                    Stage::Approve
                 }
-                HybridUxUpdate::PxpUpdate(PxpUpdate::Connected)
-                | HybridUxUpdate::UvUpdate(UvUpdate::PresenceRequired) => {
-                    (Stage::Approve, "Approve on your phone.")
-                }
-                HybridUxUpdate::PxpUpdate(PxpUpdate::Error(_)) => {
-                    (Stage::Error, "The connection to your phone had a problem.")
-                }
-                HybridUxUpdate::UvUpdate(_) => (Stage::Approve, "Follow the steps on your phone."),
+                HybridUxUpdate::PxpUpdate(PxpUpdate::Error(_)) => Stage::Error,
             };
             stage_send(Event::Stage(stage));
-            status(words);
         }
     });
     Ok((device, channel))
@@ -241,10 +204,8 @@ async fn pair(
     salt: &[u8; 32],
     user: &str,
     send: &std::sync::Arc<impl Fn(Event) + Send + Sync + 'static>,
-    status: &(impl Fn(&str) + Clone + Send + 'static),
 ) -> Result<Paired, String> {
-    let (_device, mut channel) =
-        connect(QrCodeOperationHint::MakeCredential, false, send, status).await?;
+    let (_device, mut channel) = connect(QrCodeOperationHint::MakeCredential, send).await?;
     let mut challenge = [0u8; 32];
     random(&mut challenge)?;
     let mut user_id = [0u8; 16];
@@ -296,28 +257,18 @@ async fn pair(
     }
     // Some phones only turn the secret on when the passkey is made: ask for
     // it once more.
-    let secret = secret(&credential, salt, true, send, status)
-        .await
-        .map_err(|e| {
-            format!("{e} Delete the new Sauron passkey from your phone, then try again.")
-        })?;
+    let secret = secret(&credential, salt, send).await.map_err(|e| {
+        format!("{e} Delete the new Sauron passkey from your phone, then try again.")
+    })?;
     Ok(Paired { credential, secret })
 }
 
 async fn secret(
     credential: &[u8],
     salt: &[u8; 32],
-    second: bool,
     send: &std::sync::Arc<impl Fn(Event) + Send + Sync + 'static>,
-    status: &(impl Fn(&str) + Clone + Send + 'static),
 ) -> Result<Zeroizing<[u8; 32]>, String> {
-    let (_device, mut channel) = connect(
-        QrCodeOperationHint::GetAssertionRequest,
-        second,
-        send,
-        status,
-    )
-    .await?;
+    let (_device, mut channel) = connect(QrCodeOperationHint::GetAssertionRequest, send).await?;
     let mut challenge = [0u8; 32];
     random(&mut challenge)?;
     let request = GetAssertionRequest {
