@@ -3,14 +3,15 @@
 use super::{
     cancelled,
     fs::{
-        acquire_staging_dir, ensure_private_dir, ensure_safe_subdirs, free_space_bytes,
-        move_staging_to_final, prune_stale_staging, scan_staging_for_resume, validate_rel_path,
-        verify_on_gocryptfs_mount,
+        acquire_staging_dir, drop_the_rest, ensure_private_dir, ensure_safe_subdirs,
+        free_space_bytes, move_staging_to_final, prune_stale_staging, scan_staging_for_resume,
+        validate_rel_path, verify_on_gocryptfs_mount,
     },
     protocol::{
-        decode_file_header, decode_offer, encode_resume_entries, hex_resume_id,
-        manifest_update_header, Offer, FRAME_ACCEPT, FRAME_ACK, FRAME_CANCEL, FRAME_DONE,
-        FRAME_FILE_CHUNK, FRAME_FILE_HEADER, FRAME_OFFER, FRAME_REJECT, FRAME_TEXT_BODY,
+        decode_file_header, decode_folder, decode_offer, encode_accept, hex_resume_id,
+        manifest_update_folder, manifest_update_header, Offer, FRAME_ACCEPT, FRAME_ACK,
+        FRAME_CANCEL, FRAME_DONE, FRAME_FILE_CHUNK, FRAME_FILE_HEADER, FRAME_FOLDER, FRAME_OFFER,
+        FRAME_REJECT, FRAME_TEXT_BODY, MAX_EMPTY_FOLDERS, MAX_FOLDERS,
     },
     resume_wait, CHUNK_SIZE, FRAME_IDLE_TIMEOUT, FREE_SPACE_HEADROOM, IO_QUEUE_DEPTH,
     MAX_TEXT_BYTES, OFFER_DECISION_TIMEOUT, PROGRESS_INTERVAL,
@@ -110,6 +111,7 @@ pub async fn run_receiver(
         is_text: offer.is_text,
         file_count: offer.file_count,
         total_bytes: offer.total_bytes,
+        resume_id: offer.resume_id,
         paired,
     });
 
@@ -217,7 +219,7 @@ pub async fn run_receiver(
         }
     };
 
-    let accept_payload = encode_resume_entries(&resume_entries);
+    let accept_payload = encode_accept(&resume_entries);
     if let Err(e) = ch.send_frame(FRAME_ACCEPT, &accept_payload).await {
         drop(staging_lock);
         let _ = tx_events.send(ShareEvent::TransferFailed { id, error: e });
@@ -236,14 +238,19 @@ pub async fn run_receiver(
     )
     .await;
     match result {
-        Ok(top_entries) => {
+        Ok(arrived) => {
             let st = staging.clone();
             let sd = save_dir.clone();
             let moved = tokio::task::spawn_blocking(move || {
                 if require_gocryptfs {
                     verify_on_gocryptfs_mount(&sd)?;
                 }
-                let dest = move_staging_to_final(&st, &sd, &top_entries)?;
+                // An interrupted try may have left something else in there.
+                for top in &arrived.top {
+                    drop_the_rest(&st, Path::new(top), &arrived.files, &arrived.dirs)
+                        .map_err(|e| format!("Could not tidy what was received: {e}"))?;
+                }
+                let dest = move_staging_to_final(&st, &sd, &arrived.top)?;
                 drop(staging_lock);
                 let _ = fs::remove_dir_all(&st);
                 Ok::<PathBuf, String>(dest)
@@ -423,7 +430,15 @@ enum WriterCmd {
         resume_offset: u64,
     },
     Chunk(Vec<u8>),
+    Folder(String, PathBuf),
     VerifyAndFinish([u8; 32]),
+}
+
+/// What one transfer brought, by the names it sent.
+struct Arrived {
+    top: Vec<String>,
+    files: HashSet<String>,
+    dirs: HashSet<String>,
 }
 
 async fn receive_payload(
@@ -435,7 +450,7 @@ async fn receive_payload(
     resumable: u64,
     cancel: &Arc<AtomicBool>,
     tx_events: &mpsc::UnboundedSender<ShareEvent>,
-) -> Result<Vec<String>, ReceiveAbort> {
+) -> Result<Arrived, ReceiveAbort> {
     let (w_tx, w_rx) = mpsc::channel::<WriterCmd>(IO_QUEUE_DEPTH);
     let staging_owned = staging.to_path_buf();
     let writer_handle =
@@ -446,6 +461,7 @@ async fn receive_payload(
     let mut recv_bytes = 0u64;
     let mut wire_bytes = 0u64;
     let mut files_seen = 0u64;
+    let mut empty_folders = 0usize;
     let mut current_rem: Option<u64> = None;
     let mut top_entries = Vec::new();
     let mut seen_files: HashSet<String> = HashSet::new();
@@ -548,6 +564,11 @@ async fn receive_payload(
                     }
                     seen_dirs.insert(prefix.clone());
                 }
+                if seen_dirs.len() > MAX_FOLDERS {
+                    drop(w_tx);
+                    let _ = writer_handle.await;
+                    return Err(ReceiveAbort::Fatal("Sender sent too many folders.".into()));
+                }
                 if recv_bytes.saturating_add(size) > offer.total_bytes {
                     drop(w_tx);
                     let _ = writer_handle.await;
@@ -638,6 +659,52 @@ async fn receive_payload(
                     last_tick = Instant::now();
                 }
             }
+            FRAME_FOLDER => {
+                let mut fits = |rel_path: &Path| {
+                    // Inside what was offered, and never where a file is.
+                    if !offer.is_dir || rel_path.components().count() < 2 {
+                        return false;
+                    }
+                    for over in rel_path.ancestors().filter(|a| !a.as_os_str().is_empty()) {
+                        let over = over.to_string_lossy();
+                        if seen_files.contains(&*over) {
+                            return false;
+                        }
+                        empty_folders += usize::from(seen_dirs.insert(over.into_owned()));
+                    }
+                    if let Some(top) = rel_path.components().next() {
+                        let top = top.as_os_str().to_string_lossy().into_owned();
+                        if !top_entries.contains(&top) {
+                            top_entries.push(top);
+                        }
+                    }
+                    empty_folders <= MAX_EMPTY_FOLDERS
+                        && path_fits_offer(offer, &rel_path.to_string_lossy(), top_entries.len())
+                            .is_ok()
+                };
+                let folder = decode_folder(&data).and_then(|rel_str| {
+                    let rel_path = validate_rel_path(&rel_str)?;
+                    if current_rem.is_some() || !fits(&rel_path) {
+                        return Err("Sender sent a folder that doesn't match the offer.".into());
+                    }
+                    Ok(WriterCmd::Folder(rel_str, rel_path))
+                });
+                let told = match folder {
+                    Ok(folder) => w_tx.send(folder).await.map_err(|_| String::new()),
+                    Err(e) => Err(e),
+                };
+                if let Err(mut e) = told {
+                    drop(w_tx);
+                    let written = writer_handle.await;
+                    if e.is_empty() {
+                        e = match written {
+                            Ok(Err(e)) => e,
+                            _ => "Disk writer stopped unexpectedly.".into(),
+                        };
+                    }
+                    return Err(ReceiveAbort::Fatal(e));
+                }
+            }
             FRAME_DONE => {
                 if current_rem.is_some() {
                     drop(w_tx);
@@ -663,7 +730,13 @@ async fn receive_payload(
                 let _ = w_tx.send(WriterCmd::VerifyAndFinish(expected)).await;
                 drop(w_tx);
                 match writer_handle.await {
-                    Ok(Ok(())) => return Ok(top_entries),
+                    Ok(Ok(())) => {
+                        return Ok(Arrived {
+                            top: top_entries,
+                            files: seen_files,
+                            dirs: seen_dirs,
+                        })
+                    }
                     Ok(Err(e)) => return Err(ReceiveAbort::Fatal(e)),
                     Err(e) => return Err(ReceiveAbort::Fatal(format!("Writer failed: {e}"))),
                 }
@@ -795,6 +868,11 @@ fn receiver_write_loop(staging: PathBuf, mut rx: mpsc::Receiver<WriterCmd>) -> R
                     let _ = file.flush();
                     current = None;
                 }
+            }
+            WriterCmd::Folder(rel_str, rel_path) => {
+                manifest_update_folder(&mut manifest, &rel_str);
+                // Makes every folder above a file: here, one never made.
+                ensure_safe_subdirs(&staging, &rel_path.join("inside"))?;
             }
             WriterCmd::VerifyAndFinish(expected) => {
                 if let Some((mut prev, rem)) = current.take() {

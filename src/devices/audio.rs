@@ -166,10 +166,29 @@ pub(super) fn microphone_recordings() -> Option<(Vec<Recording>, HashSet<u32>)> 
     Some((recordings(&outputs), monitor_sources(&short)))
 }
 
+/// Whether process `pid` runs the program `binary`, by its name (which the
+/// kernel cuts at 15 bytes) or its file.
+fn runs(pid: u32, binary: &str) -> bool {
+    let named = fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|comm| {
+        let comm = comm.trim_end_matches('\n');
+        comm == binary || (comm.len() == 15 && binary.starts_with(comm))
+    });
+    named
+        || fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| {
+            exe.file_name().is_some_and(|name| {
+                let name = name.to_string_lossy();
+                name.strip_suffix(" (deleted)").unwrap_or(&name) == binary
+            })
+        })
+}
+
 /// Who is recording. A stream that gives no process ID still records, so
 /// it is reported (as pid 0) rather than dropped.
 pub(super) fn recording_user(r: &Recording) -> User {
-    let Some(pid) = r.pid.filter(|pid| *pid != 0) else {
+    // A sandboxed app gives its number inside the sandbox, which is some
+    // other process out here.
+    let theirs = |pid: &u32| r.binary.as_deref().is_none_or(|name| runs(*pid, name));
+    let Some(pid) = r.pid.filter(|pid| *pid != 0).filter(theirs) else {
         return User {
             pid: 0,
             uid: None,

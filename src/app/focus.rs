@@ -191,6 +191,12 @@ impl Timer {
         }
     }
 
+    /// How long this countdown (or Flow) has run, in seconds, whatever was
+    /// put on it meanwhile.
+    pub fn worked(&self) -> f64 {
+        self.elapsed + self.extra
+    }
+
     /// How long this countdown is in all, in minutes, with what was put on
     /// it (0 in Flow).
     pub fn planned_min(&self) -> u32 {
@@ -605,6 +611,8 @@ pub struct FocusUi {
     /// Why a typed name wasn't taken, told once what ended the naming is
     /// done.
     pub name_refused: Option<String>,
+    /// When closing Sauron was held back for words that couldn't be saved.
+    pub quit_asked: Option<Instant>,
     /// A folder currently being renamed right in the list (its full path), and
     /// the new leaf name as typed.
     pub renaming_folder: Option<String>,
@@ -782,6 +790,7 @@ impl Default for FocusUi {
             naming: false,
             naming_draft: String::new(),
             name_refused: None,
+            quit_asked: None,
             renaming_folder: None,
             folder_rename_draft: String::new(),
             context: None,

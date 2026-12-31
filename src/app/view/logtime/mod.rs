@@ -419,8 +419,8 @@ impl App {
                 .on_press_maybe(ago.map(|a| Msg::LogTimeSelectDay(Some(a as u8))));
             bars = bars.push(
                 mouse_area(hit)
-                    .on_enter(Msg::LogTimeHoverBar(Some(i)))
-                    .on_exit(Msg::LogTimeHoverBar(None)),
+                    .on_enter(Msg::LogTimeHoverBar(i, true))
+                    .on_exit(Msg::LogTimeHoverBar(i, false)),
             );
         }
         bars.width(Length::Fill).into()
@@ -544,8 +544,8 @@ impl App {
                 .on_press_maybe(ago.map(|a| Msg::LogTimeSelectDay(Some(a as u8))));
             bars = bars.push(
                 mouse_area(hit)
-                    .on_enter(Msg::LogTimeHoverBar(Some(i)))
-                    .on_exit(Msg::LogTimeHoverBar(None)),
+                    .on_enter(Msg::LogTimeHoverBar(i, true))
+                    .on_exit(Msg::LogTimeHoverBar(i, false)),
             );
         }
         bars.width(Length::Fill).into()

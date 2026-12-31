@@ -48,6 +48,8 @@ struct VaultItem {
     open: bool,
     /// Encrypted already (a folder only on the list isn't yet).
     managed: bool,
+    /// Its files can be read, though it isn't open.
+    plain: bool,
     browser: bool,
     size: Option<u64>,
 }
@@ -385,6 +387,7 @@ impl App {
                 name: browser_title(b).to_string(),
                 open: f.iter().any(|d| self.shows_open(d)),
                 managed: f.iter().all(|d| vault::managed(&self.p, d)),
+                plain: self.plain_in(f).is_some(),
                 folders: f.clone(),
                 browser: true,
                 size: *size,
@@ -398,6 +401,7 @@ impl App {
                     .unwrap_or_else(|| d.display().to_string()),
                 open: self.shows_open(d),
                 managed: vault::managed(&self.p, d),
+                plain: self.in_plain.contains_key(d),
                 folders: vec![d.clone()],
                 browser: false,
                 size: None,
@@ -422,6 +426,10 @@ impl App {
                 k.warning,
                 format!("{} open", names.join(", ")),
             )
+        } else if let Some(words) = self.vault_plain_label() {
+            let first = items.iter().find(|i| i.plain);
+            let which = first.map_or("A folder", |i| i.name.as_str());
+            (words, k.warning, format!("{which} can be read"))
         } else {
             (
                 "All locked".into(),
@@ -442,7 +450,7 @@ impl App {
         if editing || self.busy {
             return None;
         }
-        Some(if !item.managed {
+        Some(if !item.managed || item.plain && !item.open {
             Msg::Tab(sauron::cli::Tab::Vault)
         } else if item.open {
             Msg::LockItem(item.name.clone(), item.folders.clone())
@@ -479,7 +487,12 @@ impl App {
         } else {
             let mut r = Row::new().spacing(6);
             for i in &items {
-                r = r.push(chip(k, &i.name, if i.open { k.warning } else { k.success }));
+                let color = if i.open || i.plain {
+                    k.warning
+                } else {
+                    k.success
+                };
+                r = r.push(chip(k, &i.name, color));
             }
             container(r).clip(true).into()
         };
@@ -539,6 +552,8 @@ impl App {
                 ("Not encrypted", k.tertiary)
             } else if it.open {
                 ("Open", k.warning)
+            } else if it.plain {
+                ("Not encrypted", k.warning)
             } else {
                 ("Locked", k.success)
             };
@@ -581,7 +596,7 @@ impl App {
             ]
             .spacing(10)
             .align_y(Alignment::Center);
-            let edge = if it.open {
+            let edge = if it.open || it.plain {
                 alpha(k.warning, 0.45)
             } else {
                 k.separator

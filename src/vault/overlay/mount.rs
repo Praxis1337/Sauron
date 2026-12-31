@@ -539,6 +539,7 @@ pub(in crate::vault) fn unlock(
         return Ok(Vec::new());
     }
     let mut unfinished = None;
+    let first = usable[..1].to_vec();
     for path in usable {
         let tag = id(&path);
         let ready = close_moved(p, &path)
@@ -569,9 +570,14 @@ pub(in crate::vault) fn unlock(
             return Err(reason);
         }
     }
+    if unfinished.is_some() {
+        reguard_locked(p);
+    }
     match unfinished {
         // Nothing opened: a wrong password can be all it was.
         Some(why) if opened.is_empty() => Err(why),
+        // All open already: nothing has looked at the password yet.
+        None if opened.is_empty() => face::check_password(p, &first, pass).map(|()| notes),
         _ => Ok(notes),
     }
 }
@@ -638,6 +644,7 @@ pub(in crate::vault) fn lock_all(
         for path in &new_dirs {
             // Closed since its encrypted data was deleted: it's new again.
             reopen_orphan(p, path)?;
+            tidy_move(p, path)?;
             removable_tree(path)?;
         }
         // Where the originals go decides how much room is needed where.
@@ -797,6 +804,7 @@ pub(in crate::vault) fn enroll_and_unlock(
 
     // Closed since its encrypted data was deleted: it's new again.
     reopen_orphan(p, &path)?;
+    tidy_move(p, &path)?;
     // An empty folder whose move to the local disk was interrupted isn't
     // new: its files are in that backup, and `import` picks the move up.
     let empty =

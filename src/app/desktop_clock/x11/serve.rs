@@ -83,8 +83,9 @@ impl Laid {
     fn still(&mut self, ask: Option<&Ask>, now: Instant) -> bool {
         let of = ask.map(|a| (a.id, a.buttons.len()));
         if of != self.of {
-            let joined = matches!((self.of, of), (Some(a), Some(b)) if a.0 == b.0);
-            self.turned = joined.then_some(now);
+            // A button joined, or another ask took this one's place: the
+            // second press of a double click was meant for the one before.
+            self.turned = (self.of.is_some() && of.is_some()).then_some(now);
             self.of = of;
         }
         self.turned
@@ -1589,6 +1590,19 @@ pub(super) fn serve(
             ask.is_some() || dim || eyes.held(),
             held,
         );
+        // Its app updated the opened one: it stays open under the pointer.
+        // Any other starts closed, also the next about the same thing.
+        match (&banner, &expanded) {
+            (Some(b), Some(e)) if Arc::ptr_eq(b, e) => {}
+            (Some(b), Some(e)) if b.updates(e) => {
+                app_win = app_win.take().map(|(_, w)| (b.clone(), w));
+                expanded = Some(b.clone());
+            }
+            (Some(_), _) => expanded = None,
+            // A question only holds it back.
+            (None, _) if tray.until().is_none() => expanded = None,
+            (None, _) => {}
+        }
         let new_banner = match (&banner, &last_banner) {
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
             (a, _) => a.is_some(),
@@ -2384,7 +2398,116 @@ mod tests {
         assert!(laid.still(Some(&one), start));
         assert!(!laid.still(Some(&more), start));
         assert!(laid.still(Some(&more), start + crate::popup::TURNS));
-        // Another alert's buttons can be pressed at once.
-        assert!(laid.still(Some(&ask(2, &["OK"])), start));
+        // So does another ask in its place; the first of all, at once.
+        assert!(!laid.still(Some(&ask(2, &["OK"])), start));
+        assert!(laid.still(Some(&ask(2, &["OK"])), start + crate::popup::TURNS));
+        laid.still(None, start);
+        assert!(laid.still(Some(&ask(3, &["OK"])), start));
+    }
+
+    /// The real loop on a pretend X server: a banner opened under the
+    /// pointer, updated by its app.
+    #[test]
+    #[ignore = "runs the real island on a pretend display, alone"]
+    fn on_a_pretend_display_an_opened_banner_stays_open_as_its_app_updates_it() {
+        use super::super::fake::FakeX;
+        use std::os::unix::net::UnixStream;
+        let x = FakeX::start();
+        let mut frame =
+            crate::app::desktop_clock::on_a_pretend_display::frame("island-frame-banner");
+        frame.prefs.notifications = true;
+        let (_tx, mut updates) = watch::channel(frame);
+        let (mut reader, writer) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let (mut notices, heard) = Notices::pretend();
+        let thread = std::thread::spawn(move || {
+            let now = Instant::now();
+            let mut tray = Tray::default();
+            let mut banners = GnomeBanners::pretend(&mut tray, now);
+            let mut moments = (Moments::new(now), Way::default());
+            let wallpaper = Wallpaper::default();
+            let overview = sauron::overview::Overview::start().unwrap();
+            let media = Media::start();
+            let served = serve(
+                Desktop::open().unwrap(),
+                &mut reader,
+                (&mut updates, &mut moments),
+                &mut paint::Fonts::new(),
+                (
+                    &media,
+                    &wallpaper,
+                    &crate::app::desktop_clock::Beat::new(),
+                    &Changed::deaf(),
+                    &[Changed::deaf(), Changed::deaf()],
+                    &overview,
+                ),
+                (&mut notices, &mut tray, &mut banners),
+                &mut |_| true,
+            );
+            served.map(|_| ()).map_err(|e| e.to_string())
+        });
+        let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+        let until = |yes: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !yes() && start.elapsed() < Duration::from_secs(8) {
+                wait(10);
+            }
+        };
+        let tall = || {
+            let w = x.world();
+            let id = w.named("Sauron Log time island").unwrap().0;
+            w.tall.get(&id).copied().unwrap_or(0)
+        };
+        until(&|| x.world().named("Sauron Log time island").is_some());
+        wait(1000);
+        let first = Notice::example("Zen", "report.pdf", "10%");
+        let mut key = first.key();
+        heard
+            .lock()
+            .unwrap()
+            .push_back(notify::Heard::New(Box::new(first)));
+        until(&|| tall() <= 40);
+        let peek = tall();
+        // The pointer rests on it: it opens.
+        let at = x.world().named("Sauron Log time island").unwrap().1;
+        x.world().pointer = (at.0 + GROWN_W / 2, at.1 + 16);
+        until(&|| tall() >= 100);
+        wait(400);
+        let opened = tall();
+        // Its app updates it, twice.
+        let mut after = Vec::new();
+        for says in ["40%", "80%"] {
+            let next = Notice::example("Zen", "report.pdf", says).updating(key);
+            key = next.key();
+            heard
+                .lock()
+                .unwrap()
+                .push_back(notify::Heard::New(Box::new(next)));
+            wait(900);
+            after.push(tall());
+        }
+        // Left alone it runs out; the next word on the same thing only peeks.
+        x.world().pointer = (5, 900);
+        until(&|| {
+            tall() <= 40 && {
+                wait(1500);
+                tall() < peek
+            }
+        });
+        let next = Notice::example("Zen", "report.pdf", "done").updating(key);
+        heard
+            .lock()
+            .unwrap()
+            .push_back(notify::Heard::New(Box::new(next)));
+        wait(900);
+        let again = tall();
+        drop(writer);
+        thread.join().unwrap().unwrap();
+        assert!(opened > peek + 40, "it opens under the pointer");
+        assert_eq!(after, [opened, opened], "it folded under a resting pointer");
+        assert!(
+            again <= peek + 2,
+            "it opened by itself: {again}, not {peek}"
+        );
     }
 }

@@ -64,7 +64,7 @@ fn an_unreadable_tasks_md_keeps_the_running_timer_on_home() {
 }
 
 #[test]
-fn a_new_card_without_a_title_is_not_saved_and_nothing_lands_elsewhere() {
+fn a_new_card_without_a_title_is_saved_under_its_first_words() {
     let (mut app, home) = home_app("untitled-card");
     let path = app.focus.dir.join("Tasks.md");
     fs::write(
@@ -81,16 +81,20 @@ fn a_new_card_without_a_title_is_not_saved_and_nothing_lands_elsewhere() {
     flow(&mut app, F::TaskAddStep);
     app.focus_flush_now();
     let md = fs::read_to_string(&path).unwrap();
-    assert!(!md.contains("Only mine") && !md.contains("A step"), "{md}");
-    assert!(!md.contains("#exam"), "{md}");
+    assert!(md.contains("- [ ] Only mine #exam\n"), "{md}");
     app.focus_load();
     let titles: Vec<_> = app.focus.tasks.iter().map(|t| t.title.as_str()).collect();
-    assert_eq!(titles, ["Read", "Study"]);
-    assert!(app
-        .focus
-        .tasks
-        .iter()
+    assert_eq!(titles, ["Read", "Only mine", "Study"]);
+    // Nothing of it under the others.
+    let others = app.focus.tasks.iter().filter(|t| t.title != "Only mine");
+    assert!(others
+        .into_iter()
         .all(|t| t.description.is_empty() && t.steps.is_empty()));
+    // With nothing typed at all, it isn't.
+    flow(&mut app, F::CreateTask(Some(Section::Now)));
+    app.focus_flush_now();
+    assert_eq!(fs::read_to_string(&path).unwrap(), md);
+    app.focus_load();
     // Titled, it's saved with what was typed before.
     flow(&mut app, F::CreateTask(Some(Section::Now)));
     flow(&mut app, F::TaskDescription("Only mine".into()));

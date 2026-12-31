@@ -86,6 +86,9 @@ pub struct Group {
     pub items: Vec<usize>,
 }
 
+/// The least time an update's words have on a banner about to end.
+const READ: Duration = Duration::from_millis(1800);
+
 impl Tray {
     /// A new notification. `quiet`: the island can't show a banner now
     /// (a card is open, the island is off screen, or GNOME shows its own),
@@ -230,7 +233,13 @@ impl Tray {
             }
             return true;
         }
-        if let Some((b, ..)) = self.banner.as_mut().filter(|_| shows) {
+        if let Some((b, until, span)) = self.banner.as_mut().filter(|_| shows) {
+            // New words have time to be read, once for each banner.
+            let new = (&b.title, &b.body) != (&n.title, &n.body);
+            if new && *until < now + READ && *span != READ {
+                *until = now + READ;
+                *span = READ;
+            }
             *b = n.clone();
         }
         for (q, _) in self.queue.iter_mut().filter(|(q, _)| q.key == old) {
@@ -246,6 +255,10 @@ impl Tray {
         let i = self.list.iter().position(|o| o.key == key)?;
         if i < self.unseen {
             self.unseen -= 1;
+        }
+        // The newest `waited` are those Do not disturb held.
+        if i < self.waited {
+            self.waited -= 1;
         }
         Some(self.list.remove(i))
     }
@@ -352,7 +365,9 @@ impl Tray {
             self.skip(now);
         }
         let apps: Vec<&str> = self.list.iter().map(|n| n.app.as_str()).collect();
-        self.open.retain(|a| apps.contains(&a.as_str()));
+        // The one group's key is "": it stays while anything's on the list.
+        self.open
+            .retain(|a| a.is_empty() && !apps.is_empty() || apps.contains(&a.as_str()));
         self.version += 1;
     }
 
@@ -847,5 +862,52 @@ mod tests {
         t.skip(now);
         assert_eq!(t.banner(now, false), None);
         assert_eq!(t.countdown(now), None);
+    }
+
+    #[test]
+    fn a_late_update_can_be_read() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let mut t = Tray::default();
+        t.add(Notice::example("Zen", "Copying", ""), now, false);
+        assert!(t.banner(now, false).is_some());
+        let shown = update(&mut t, "Copy failed", now + ms(4100), false);
+        assert_eq!(shown.as_deref(), Some("Copy failed"));
+        let mut on_show = 0;
+        while t.banner(now + ms(4100 + on_show), false).is_some() {
+            on_show += 10;
+        }
+        assert!(on_show >= 1000, "shown for {on_show} ms only");
+    }
+
+    #[test]
+    fn only_those_there_waited() {
+        let now = Instant::now();
+        // Case 1: two come in Do not disturb, one is taken back.
+        let mut t = Tray::default();
+        t.set_dnd(true);
+        t.add(Notice::example("Chat", "One", ""), now, false);
+        t.add(Notice::example("Chat", "Two", ""), now, false);
+        t.remove(t.list[0].key(), now);
+        t.set_dnd(false);
+        let one = (t.waited, t.unseen, t.list.len());
+        // Case 2: three unread from before, one download updating itself.
+        let mut t = Tray::default();
+        for i in 0..3 {
+            t.add(Notice::example("Mail", &i.to_string(), ""), now, true);
+        }
+        t.set_dnd(true);
+        t.add(Notice::example("Zen", "0%", ""), now, false);
+        for i in 1..=4 {
+            update(
+                &mut t,
+                &format!("{i}0%"),
+                now + Duration::from_secs(i),
+                false,
+            );
+        }
+        t.set_dnd(false);
+        let two = (t.waited, t.unseen, t.list.len());
+        assert_eq!((one.0, two.0), (1, 1));
     }
 }

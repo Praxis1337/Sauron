@@ -22,6 +22,9 @@ use std::{
 const SHOW: &[u8] = b"show\n";
 const SETTINGS: &[u8] = b"settings\n";
 
+/// Set once this copy is closing: it takes no more requests.
+static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// This copy's lock and socket, kept for the whole run.
 static HELD: OnceLock<(File, UnixListener)> = OnceLock::new();
 
@@ -84,7 +87,11 @@ fn ask_to_show(socket: &Path, message: &[u8]) -> bool {
 /// If the lock can't be set up at all, Sauron runs anyway: being able to
 /// run matters more than being the only copy.
 pub fn claim(wait: Duration, show: bool) -> Result<Start, String> {
-    claim_in(&folder()?, wait, show.then_some(SHOW))
+    // Started for a browser: whichever copy runs next opens it.
+    let browser = std::env::var("SAURON_OPEN_BROWSER").ok();
+    let browser = browser.map(|line| format!("browser\t{line}\n").into_bytes());
+    let message = browser.as_deref().unwrap_or(SHOW);
+    claim_in(&folder()?, wait, show.then_some(message))
 }
 
 /// Ask an existing instance to open Settings instead of just raising its window.
@@ -103,12 +110,32 @@ fn claim_in(dir: &Path, wait: Duration, show: Option<&[u8]>) -> Result<Start, St
         .map_err(|e| format!("Can't open the instance lock: {e}"))?;
     let socket = dir.join("instance.sock");
     let deadline = Instant::now() + wait;
-    while !try_lock(&lock) {
+    // A copy that doesn't listen is closing (or only starting).
+    let closed_by = Instant::now() + crate::shutdown::RESTART_WAIT;
+    let mut waited = false;
+    loop {
+        if try_lock(&lock) {
+            if !waited || !wait.is_zero() {
+                break;
+            }
+            // The copy that ended may be restarting for an update, and its
+            // new one brings what it was doing: that one goes first.
+            // SAFETY: the file is open.
+            unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
+            std::thread::sleep(Duration::from_millis(300));
+            waited = false;
+            continue;
+        }
+        waited = true;
         if Instant::now() >= deadline {
             let asked_to_show = show.is_some_and(|msg| ask_to_show(&socket, msg));
-            return Ok(Start::Running { asked_to_show });
+            if asked_to_show || show.is_none() || Instant::now() >= closed_by {
+                return Ok(Start::Running { asked_to_show });
+            }
         }
-        std::thread::sleep(Duration::from_millis(100));
+        // The one restarting looks often, to be the first to find it free.
+        let nap = if wait.is_zero() { 100 } else { 10 };
+        std::thread::sleep(Duration::from_millis(nap));
     }
     // We hold the lock, so any socket left here is from a copy that ended.
     let _ = fs::remove_file(&socket);
@@ -134,7 +161,11 @@ pub enum Request {
 pub fn wait_for_request() -> Option<Request> {
     let (_, listener) = HELD.get()?;
     loop {
-        let Ok((stream, _)) = listener.accept() else {
+        let accepted = listener.accept();
+        if CLOSING.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let Ok((stream, _)) = accepted else {
             continue;
         };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -146,6 +177,21 @@ pub fn wait_for_request() -> Option<Request> {
             return Some(request);
         }
     }
+}
+
+/// This copy is closing: a start from here on waits for it to end, instead
+/// of leaving its request with a copy that won't answer.
+pub fn stop_listening() {
+    CLOSING.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let (Some((_, listener)), Ok(dir)) = (HELD.get(), folder()) {
+        close_socket(listener, &dir.join("instance.sock"));
+    }
+}
+
+fn close_socket(listener: &UnixListener, socket: &Path) {
+    let _ = fs::remove_file(socket);
+    // SAFETY: the listener is open for as long as it's borrowed.
+    unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
 }
 
 fn parse_request(text: &str) -> Option<Request> {
@@ -338,5 +384,81 @@ mod tests {
         assert!(matches!(waiting.join().unwrap(), Ok(Start::First)));
         assert_eq!(holder_in(&dir.join("nowhere")), None);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_start_while_the_old_copy_closes_isnt_lost() {
+        let dir = std::env::temp_dir().join(format!("instance-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let lock = File::create(dir.join("instance.lock")).unwrap();
+        assert!(try_lock(&lock));
+        let listener = UnixListener::bind(dir.join("instance.sock")).unwrap();
+        close_socket(&listener, &dir.join("instance.sock"));
+        let ending = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            drop(listener);
+            drop(lock);
+        });
+        let got = claim_in(&dir, Duration::ZERO, Some(SHOW));
+        let said = match &got {
+            Ok(Start::First) => "it is the only copy now".to_string(),
+            Ok(Start::Running { asked_to_show }) => format!("running, asked {asked_to_show}"),
+            Err(e) => e.clone(),
+        };
+        ending.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(matches!(got, Ok(Start::First)), "{said}");
+    }
+
+    /// The old copy closes for an update, whose new copy takes over.
+    #[test]
+    fn a_browser_asked_for_during_an_updates_restart_reaches_the_new_copy() {
+        let dir = std::env::temp_dir().join(format!("restart-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let socket = dir.join("instance.sock");
+        let lock = File::create(dir.join("instance.lock")).unwrap();
+        assert!(try_lock(&lock));
+        let listener = UnixListener::bind(&socket).unwrap();
+        close_socket(&listener, &socket);
+        let ending = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(listener);
+            drop(lock);
+        });
+        let new = std::thread::spawn({
+            let dir = dir.clone();
+            move || {
+                let lock = File::create(dir.join("instance.lock")).unwrap();
+                while !try_lock(&lock) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                let _ = fs::remove_file(dir.join("instance.sock"));
+                let listener = UnixListener::bind(dir.join("instance.sock")).unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let until = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < until {
+                    if let Ok((mut stream, _)) = listener.accept() {
+                        let mut text = String::new();
+                        stream.set_nonblocking(false).unwrap();
+                        stream.read_to_string(&mut text).unwrap();
+                        return Some(text);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                None
+            }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let got = claim_in(&dir, Duration::ZERO, Some(b"browser\tzen\n"));
+        assert!(matches!(
+            got,
+            Ok(Start::Running {
+                asked_to_show: true
+            })
+        ));
+        ending.join().unwrap();
+        let heard = new.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(heard.as_deref(), Some("browser\tzen\n"));
     }
 }

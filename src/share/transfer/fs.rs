@@ -3,13 +3,14 @@
 //! checks, and atomic `RENAME_NOREPLACE` finalization.
 
 use super::{
-    protocol::StagedFile, CHUNK_SIZE, MAX_FILES_PER_TRANSFER, MAX_PATH_BYTES, MAX_PATH_DEPTH,
-    STAGING_LOCK_FILE, STALE_PART_AGE,
+    protocol::{StagedFile, MAX_EMPTY_FOLDERS, MAX_FOLDERS},
+    CHUNK_SIZE, MAX_FILES_PER_TRANSFER, MAX_PATH_BYTES, MAX_PATH_DEPTH, STAGING_LOCK_FILE,
+    STALE_PART_AGE,
 };
 use crate::share::crypto::is_unsafe_display_char;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::CString,
     fs::{self, File, OpenOptions},
     io::Read,
@@ -122,6 +123,8 @@ pub struct Collected {
     /// Chosen but not sent: what can't be read in a folder, links, and names
     /// that aren't text or that the other post would refuse.
     pub left_out: Vec<String>,
+    /// Folders inside a chosen one with nothing in them.
+    pub empty_folders: Vec<String>,
 }
 
 /// Walk one or more user-selected files/folders into a flat, validated list of
@@ -132,8 +135,11 @@ pub fn collect_entries(paths: &[PathBuf]) -> Result<Collected, String> {
     }
     let mut files = Vec::new();
     let mut left_out = Vec::new();
+    let mut empty_folders = Vec::new();
     let mut total_bytes = 0u64;
     let mut used_roots = HashSet::new();
+    // Files chosen in one folder share it, open once.
+    let mut parents: HashMap<PathBuf, Arc<File>> = HashMap::new();
     let mut single_is_dir = false;
 
     for root in paths {
@@ -146,7 +152,7 @@ pub fn collect_entries(paths: &[PathBuf]) -> Result<Collected, String> {
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(|| format!("Invalid filename: {}", root.display()))?;
-        let unique_root = dedup_name(base_name, &mut used_roots);
+        let unique_root = dedup_name(base_name, meta.is_dir(), &mut used_roots);
         if paths.len() == 1 {
             single_is_dir = meta.is_dir();
         }
@@ -168,12 +174,21 @@ pub fn collect_entries(paths: &[PathBuf]) -> Result<Collected, String> {
                 .unwrap_or_else(|| Path::new("."));
             // Resolve the selected file's parent once and keep that directory
             // object pinned, even if its pathname is later renamed or replaced.
-            let source_root = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
-                .open(parent)
-                .map_err(|e| format!("Could not open parent folder {}: {e}", parent.display()))?;
-            let source_root = Arc::new(source_root);
+            let source_root = match parents.get(parent) {
+                Some(open) => Arc::clone(open),
+                None => {
+                    let open = OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+                        .open(parent)
+                        .map_err(|e| {
+                            format!("Could not open parent folder {}: {e}", parent.display())
+                        })?;
+                    let open = Arc::new(open);
+                    parents.insert(parent.to_owned(), Arc::clone(&open));
+                    open
+                }
+            };
             let source_rel_path = PathBuf::from(root.file_name().expect("validated filename"));
             let source_file = open_beneath(&source_root, &source_rel_path, false)
                 .map_err(|e| format!("Could not safely open {}: {e}", root.display()))?;
@@ -229,7 +244,7 @@ pub fn collect_entries(paths: &[PathBuf]) -> Result<Collected, String> {
                 display: root,
                 fd: &source_root,
             };
-            let before = files.len() + left_out.len();
+            let before = files.len() + left_out.len() + empty_folders.len();
             walk_dir(
                 walk_root,
                 source_root.as_ref(),
@@ -238,10 +253,11 @@ pub fn collect_entries(paths: &[PathBuf]) -> Result<Collected, String> {
                 0,
                 &mut files,
                 &mut left_out,
+                &mut empty_folders,
                 &mut total_bytes,
             )?;
             // A chosen folder with nothing in it can't be sent.
-            if paths.len() > 1 && files.len() + left_out.len() == before {
+            if paths.len() > 1 && files.len() + left_out.len() + empty_folders.len() == before {
                 left_out.push(shown_name("", &unique_root));
             }
         } else {
@@ -253,6 +269,28 @@ pub fn collect_entries(paths: &[PathBuf]) -> Result<Collected, String> {
             ));
         }
     }
+
+    let mut folders = HashSet::new();
+    for file in &files {
+        for over in Path::new(&file.rel_path).ancestors().skip(1) {
+            if !folders.insert(over) {
+                break;
+            }
+        }
+    }
+    if folders.len() > MAX_FOLDERS {
+        return Err(format!("Too many folders (limit is {MAX_FOLDERS})."));
+    }
+
+    // Of too many empty folders, the rest is left out.
+    let mut levels = std::collections::HashSet::new();
+    let fitting = empty_folders.iter().take_while(|folder| {
+        let over = Path::new(folder).ancestors();
+        levels.extend(over.map(Path::to_path_buf));
+        levels.len() <= MAX_EMPTY_FOLDERS
+    });
+    let fitting = fitting.count();
+    left_out.extend(empty_folders.split_off(fitting));
 
     if files.is_empty() {
         return Err(match crate::share::left_out_text(&left_out) {
@@ -281,15 +319,27 @@ pub fn collect_entries(paths: &[PathBuf]) -> Result<Collected, String> {
         files,
         total_bytes,
         left_out,
+        empty_folders,
     })
 }
 
-fn dedup_name(base: &str, seen: &mut HashSet<String>) -> String {
+/// `name` for the `n`th of its kind: "photo (2).jpg". A folder's name has no
+/// extension.
+fn numbered(name: &str, n: u32, is_dir: bool) -> String {
+    let p = Path::new(name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+    match p.extension().and_then(|s| s.to_str()) {
+        Some(ext) if !is_dir && !stem.is_empty() => format!("{stem} ({n}).{ext}"),
+        _ => format!("{name} ({n})"),
+    }
+}
+
+fn dedup_name(base: &str, is_dir: bool, seen: &mut HashSet<String>) -> String {
     if seen.insert(base.to_owned()) {
         return base.to_owned();
     }
     for n in 2..10_000 {
-        let candidate = format!("{base} ({n})");
+        let candidate = numbered(base, n, is_dir);
         if seen.insert(candidate.clone()) {
             return candidate;
         }
@@ -314,6 +364,7 @@ fn walk_dir(
     depth: usize,
     out: &mut Vec<StagedFile>,
     left_out: &mut Vec<String>,
+    empty_folders: &mut Vec<String>,
     total_bytes: &mut u64,
 ) -> Result<(), String> {
     if depth >= MAX_PATH_DEPTH {
@@ -346,6 +397,7 @@ fn walk_dir(
         // including a parent swapped after the directory was enumerated.
         match open_beneath(root.fd, &source_rel_path, true) {
             Ok(child_dir) => {
+                let before = out.len() + left_out.len() + empty_folders.len();
                 walk_dir(
                     root,
                     &child_dir,
@@ -354,8 +406,21 @@ fn walk_dir(
                     depth + 1,
                     out,
                     left_out,
+                    empty_folders,
                     total_bytes,
                 )?;
+                if out.len() + left_out.len() + empty_folders.len() == before {
+                    if validate_rel_path(&rel).is_ok() {
+                        empty_folders.push(rel);
+                    } else {
+                        left_out.push(shown_name(prefix, &name));
+                    }
+                }
+                if (out.len() + empty_folders.len()) as u64 > MAX_FILES_PER_TRANSFER {
+                    return Err(format!(
+                        "Too many files (limit is {MAX_FILES_PER_TRANSFER})."
+                    ));
+                }
                 continue;
             }
             Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return Err(e.to_string()),
@@ -478,6 +543,25 @@ pub fn free_space_bytes(dir: &Path) -> Option<u64> {
             None
         }
     }
+}
+
+/// Bytes an interrupted try of the offer `resume_id` left in `save_dir`.
+pub fn received_before(save_dir: &Path, resume_id: &[u8; 16]) -> u64 {
+    fn in_folder(dir: &Path, depth: usize) -> u64 {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return 0;
+        };
+        entries
+            .filter_map(|e| Some(e.ok()?.path()))
+            .map(|path| match fs::symlink_metadata(&path) {
+                Ok(m) if m.is_dir() && depth < MAX_PATH_DEPTH => in_folder(&path, depth + 1),
+                Ok(m) if m.is_file() => m.len(),
+                _ => 0,
+            })
+            .sum()
+    }
+    let hex = super::protocol::hex_resume_id(resume_id);
+    in_folder(&save_dir.join(format!(".sauron-part-{hex}")), 0)
 }
 
 /// Pick the best default folder for received transfers on 42/1337 posts:
@@ -811,6 +895,32 @@ pub(super) fn prune_stale_staging(save_dir: &Path) {
 /// Atomically move verified top-level items from `.beaucold-part-*` into
 /// `save_dir` using `RENAME_NOREPLACE` so existing files or symlinks are never
 /// overwritten even under concurrent filesystem activity.
+/// Delete what's at `at` in the staging folder and in no list of what this
+/// transfer brought: only that was offered, and checked.
+pub(super) fn drop_the_rest(
+    staging: &Path,
+    at: &Path,
+    files: &HashSet<String>,
+    dirs: &HashSet<String>,
+) -> std::io::Result<()> {
+    let full = staging.join(at);
+    let is_dir = fs::symlink_metadata(&full)?.is_dir();
+    let known = |list: &HashSet<String>| at.to_str().is_some_and(|name| list.contains(name));
+    if !is_dir {
+        return match known(files) {
+            true => Ok(()),
+            false => fs::remove_file(&full),
+        };
+    }
+    if !known(dirs) {
+        return fs::remove_dir_all(&full);
+    }
+    for entry in fs::read_dir(&full)? {
+        drop_the_rest(staging, &at.join(entry?.file_name()), files, dirs)?;
+    }
+    Ok(())
+}
+
 pub(super) fn move_staging_to_final(
     staging: &Path,
     save_dir: &Path,
@@ -836,18 +946,12 @@ pub(super) fn move_staging_to_final(
 }
 
 fn move_noreplace_unique(src: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
-    let p = Path::new(name);
-    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
-    let ext = p.extension().and_then(|s| s.to_str());
-
+    let is_dir = fs::symlink_metadata(src).is_ok_and(|m| m.is_dir());
     for n in 1..10_000u32 {
         let candidate = if n == 1 {
             name.to_owned()
         } else {
-            match ext {
-                Some(ext) if !stem.is_empty() => format!("{stem} ({n}).{ext}"),
-                _ => format!("{name} ({n})"),
-            }
+            numbered(name, n, is_dir)
         };
         let dest = dir.join(candidate);
         match rename_noreplace(src, &dest) {
@@ -882,8 +986,37 @@ fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
         )
     };
     if rc == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        // Drives that can't do that in one step: NTFS sticks, NFS.
+        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP) => place(from, to),
+        _ => Err(error),
+    }
+}
+
+/// [`rename_noreplace`] in steps, none of which replaces what's there.
+pub(crate) fn place(from: &Path, to: &Path) -> std::io::Result<()> {
+    if fs::symlink_metadata(from)?.is_dir() {
+        fs::create_dir(to)?;
+        // Over the empty folder just made.
+        return fs::rename(from, to).inspect_err(|_| {
+            let _ = fs::remove_dir(to);
+        });
+    }
+    match fs::hard_link(from, to) {
+        Ok(()) => {
+            let _ = fs::remove_file(from);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        // No hard links there: over the empty file just made.
+        Err(_) => {
+            OpenOptions::new().write(true).create_new(true).open(to)?;
+            fs::rename(from, to).inspect_err(|_| {
+                let _ = fs::remove_file(to);
+            })
+        }
     }
 }

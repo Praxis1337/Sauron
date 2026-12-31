@@ -571,6 +571,17 @@ fn size_said(headers: &str) -> Option<u64> {
     })
 }
 
+/// The archive may take an hour on a slow network, as long as it keeps
+/// coming (these replace the shorter limit of the small records).
+const ARCHIVE_WAITS: [&str; 6] = [
+    "--max-time",
+    "3600",
+    "--speed-limit",
+    "1024",
+    "--speed-time",
+    "30",
+];
+
 /// Download `release` and check it. `got` hears how many bytes are here, and
 /// of how many when the server says; `stop` ends it.
 fn verified_archive(
@@ -590,8 +601,11 @@ fn verified_archive(
         }
         stop()
     };
+    let mut more: Vec<&std::ffi::OsStr> = ARCHIVE_WAITS.iter().map(|a| a.as_ref()).collect();
+    more.push("--dump-header".as_ref());
+    more.push(headers.as_os_str());
     fetch_with(
-        &["--dump-header".as_ref(), headers.as_os_str()],
+        &more,
         &format!("{}/{ARCHIVE}", build_base(release)),
         file(&archive)?,
         268435456,

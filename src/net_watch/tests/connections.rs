@@ -495,3 +495,83 @@ fn live_watch() {
         std::thread::sleep(Duration::from_millis(500));
     }
 }
+
+/// Both ends of a connection this machine has with itself, as the kernel
+/// lists them: `ip`:`from` to the server on `ip`:`port`.
+fn with_itself(ip: &str, from: u16, port: u16) -> [String; 2] {
+    let row = |local: u16, remote: u16| {
+        format!(
+            "   1: {ip}:{local:04X} {ip}:{remote:04X} 01 00000000:00000000 00:00000000 00000000     0 0 9 1 0000000000000000 20 4 30 10 -1"
+        )
+    };
+    [row(from, port), row(port, from)]
+}
+
+#[test]
+fn this_machine_s_own_web_server_is_not_remote_access() {
+    let mut told = Vec::new();
+    for port in [5500, 4000, 4242, 1337, 7070, 21116] {
+        for (ip, at) in [(LOOPBACK, "loopback"), ("0500000A", "own address")] {
+            let mut m = Machine::new(&format!("own_web_{port}_{ip}"));
+            let server = listening(ANY, port, own_uid(), 31);
+            let page = |from: u16| with_itself(ip, from, port);
+            m.rows(&[&[server.clone()][..], &page(0xBBD8), &page(0xBBDA)].concat());
+            let mut found = m.peers(0);
+            // A reload: other connections.
+            m.rows(&[&[server][..], &page(0xBBE0)].concat());
+            found.extend(m.peers(1));
+            for peer in found {
+                told.push(format!("{at} {port}: {}", peer.detail()));
+            }
+        }
+    }
+    assert!(told.is_empty(), "{} alerts", told.len());
+}
+
+#[test]
+fn what_a_tunnel_reaches_is_still_told() {
+    // A viewer through an SSH tunnel comes from this machine's own address.
+    for (port, name) in [(5900, "VNC"), (22, "SSH")] {
+        let mut m = Machine::new(&format!("tunnel_{port}"));
+        m.rows(&with_itself(LOOPBACK, 0xBBD8, port));
+        let peers = m.peers(0);
+        assert!(
+            peers.iter().any(|p| p.protocol == name && !p.outbound),
+            "{peers:?}"
+        );
+    }
+    // And a reverse one that really leaves.
+    let mut m = Machine::new("tunnel_out");
+    m.rows(&[format!(
+        "   1: 0500000A:BBD8 {OUTSIDE}:157C 01 00000000:00000000 00:00000000 00000000     0 0 9 1 0000000000000000 20 4 30 10 -1"
+    )]);
+    assert_eq!(m.poll(0), [("Reverse VNC", 0xBBD8)]);
+    // A tool's client from elsewhere.
+    let mut m = Machine::new("tunnel_tools");
+    m.rows(&[viewer(4000)]);
+    assert_eq!(m.poll(0), [("NoMachine", 4000)]);
+}
+
+#[test]
+fn a_connection_ignored_while_open_has_not_closed() {
+    let mut wrong = Vec::new();
+    // Its address goes on the list; or its check is turned off.
+    for off in [false, true] {
+        let mut m = Machine::new(&format!("ignored_later_{off}"));
+        m.rows(&[viewer(22)]);
+        assert_eq!(m.poll(0), [("SSH", 22)]);
+        if off {
+            m.cfg.watch_ssh = false;
+        } else {
+            m.cfg
+                .ignored_hosts
+                .insert("192.0.2.42".into(), "laptop".into());
+        }
+        m.poll(1);
+        wrong.extend(m.watch.closed.iter().map(Peer::closed_detail));
+        // Then it really ends.
+        m.rows(&[]);
+        m.poll(2);
+    }
+    assert!(wrong.is_empty());
+}

@@ -59,6 +59,8 @@ impl App {
                 "Nothing is being checked".into(),
                 "Every check is off. Open one to turn it on.",
             )
+        } else if let Some((_, title, says)) = self.still_going_on() {
+            (Sign::Stop, Light::Amber, title.into(), says)
         } else if limited {
             (
                 Sign::Shield,
@@ -144,6 +146,14 @@ impl App {
                 title,
                 "A program is using it now. It shows here until it stops.",
             ),
+            None if self.still_there(area) => {
+                let says = if area == 0 {
+                    "You marked it as seen. It shows here until they leave."
+                } else {
+                    "You marked it as seen. It shows here until it stops."
+                };
+                Question::new(page, Sign::Stop, state, says)
+            }
             None if self.limited_area(area) => Question::new(
                 page,
                 sign,

@@ -86,7 +86,23 @@ impl App {
     }
     /// Add an entry to `audit.log`.
     pub(super) fn log(&mut self, event: &str, detail: &str) {
+        if let Some(waiting) = &mut self.log_waiting {
+            waiting.push((event.to_owned(), detail.to_owned()));
+            return;
+        }
         if let Err(e) = self.audit.log_event(event, detail) {
+            self.notice = format!("The activity log can't be saved: {e}");
+        }
+    }
+    /// What's logged from now on waits for [`Self::log_together`], in the
+    /// same message: someone guessing passwords brings dozens of lines at
+    /// once, and each alone waits for the disk.
+    pub(super) fn log_waits(&mut self) {
+        self.log_waiting.get_or_insert_default();
+    }
+    pub(super) fn log_together(&mut self) {
+        let lines = self.log_waiting.take().unwrap_or_default();
+        if let Err(e) = self.audit.log_events(&lines) {
             self.notice = format!("The activity log can't be saved: {e}");
         }
     }
@@ -164,6 +180,11 @@ impl App {
         self.phone = None;
         self.halo = None;
         self.face_done = None;
+        // The page hears nothing of the pointer behind it.
+        (self.home.hover, self.logtime.hover_bar) = (None, None);
+        // Nor is a menu of it what Esc closes first.
+        (self.focus.new_menu, self.focus.context) = (false, None);
+        (self.focus.drag, self.focus.note_drag) = (None, None);
         self.ask.reset();
         if let Modal::ShareVaultEnroll(folder) = &m {
             // Read once: a file arriving meanwhile must not move the field.
@@ -255,6 +276,7 @@ impl App {
     /// Start the connection watcher afresh (every connection counts as new).
     pub(super) fn reset_watch(&mut self) {
         *self.watch.lock().unwrap_or_else(|e| e.into_inner()) = Watch::default();
+        self.someone_connected = false;
     }
     /// A connection table can't be read right now.
     pub(super) fn tcp_unavailable(&self) -> bool {

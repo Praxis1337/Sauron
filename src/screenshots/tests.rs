@@ -487,7 +487,8 @@ fn a_screenshot_that_makes_its_folder_is_reported_once() {
     // the folder deleted in between.
     for n in 1..=2 {
         fs::create_dir_all(&folder).unwrap();
-        let shot = |m: u32| folder.join(format!("Screenshot from 2026-12-27 10-0{n}-0{m}.png"));
+        let day = chrono::Local::now().format("%Y-%m-%d %H-%M");
+        let shot = |m: u32| folder.join(format!("Screenshot from {day}-{n}{m}.png"));
         fs::write(shot(1), b"png").unwrap();
         assert_eq!(found.recv_timeout(SOON).unwrap(), shot(1));
         fs::write(shot(2), b"png").unwrap();
@@ -530,4 +531,89 @@ fn screenshots_are_noticed_in_other_languages_but_ordinary_pictures_are_not() {
     }
     drop(watcher);
     fs::remove_dir_all(home).unwrap();
+}
+
+/// Everything the watcher says until it reports `last`.
+fn until(
+    found: &std::sync::mpsc::Receiver<std::path::PathBuf>,
+    last: &Path,
+) -> Vec<std::path::PathBuf> {
+    let mut before = Vec::new();
+    loop {
+        let path = found.recv_timeout(SOON).unwrap();
+        if path == last {
+            return before;
+        }
+        before.push(path);
+    }
+}
+
+#[test]
+fn an_old_screenshot_renamed_copied_or_edited_is_not_a_new_one() {
+    let (home, watcher, found) = watched_home("old");
+    let folder = home.join("Pictures/Screenshots");
+    let away = home.join("elsewhere");
+    for dir in [&folder, &away] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
+    let shot = |n: u32| folder.join(format!("Screenshot from {stamp}-{n}.png"));
+    let pause = || std::thread::sleep(Duration::from_millis(300));
+    fs::write(shot(1), b"png").unwrap();
+    assert_eq!(found.recv_timeout(SOON).unwrap(), shot(1), "a real one");
+    let mut wrong = Vec::new();
+    let mut check = |what: &str, n: u32| {
+        pause();
+        fs::write(shot(n), b"png").unwrap();
+        for path in until(&found, &shot(n)) {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            wrong.push(format!("{what}: {name}"));
+        }
+    };
+    pause();
+    fs::rename(shot(1), folder.join("Screenshot of the bug.png")).unwrap();
+    check("renamed", 2);
+    let old = away.join("Screenshot from 2026-11-21 20-10-03.png");
+    fs::write(&old, b"png").unwrap();
+    fs::copy(&old, folder.join(old.file_name().unwrap())).unwrap();
+    check("an old one copied in", 3);
+    fs::rename(&old, home.join("Pictures").join(old.file_name().unwrap())).unwrap();
+    check("an old one moved in", 4);
+    // An image viewer saves beside it, then puts it in its place.
+    let draft = folder.join(".goutputstream-X1Y2Z3");
+    fs::write(&draft, b"png").unwrap();
+    fs::rename(&draft, shot(2)).unwrap();
+    check("today's, cropped and saved", 5);
+    drop(watcher);
+    fs::remove_dir_all(home).unwrap();
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn a_folder_put_back_in_place_does_not_tell_its_old_screenshots() {
+    let (home, watcher, found) = watched_home("swapped");
+    let pictures = home.join("Pictures");
+    let folder = pictures.join("Screenshots");
+    fs::create_dir_all(&folder).unwrap();
+    let old: Vec<String> = (10..15)
+        .map(|n| format!("Screenshot from 2026-11-{n} 20-10-03.png"))
+        .collect();
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
+    let shot = |n: u32| folder.join(format!("Screenshot from {stamp}-{n}.png"));
+    fs::write(shot(1), b"png").unwrap();
+    assert_eq!(found.recv_timeout(SOON).unwrap(), shot(1));
+    // A copy of it, just made, takes its place.
+    let copy = home.join("copy");
+    fs::create_dir(&copy).unwrap();
+    for name in &old {
+        fs::write(copy.join(name), b"png").unwrap();
+    }
+    fs::rename(&folder, home.join("before")).unwrap();
+    fs::rename(&copy, &folder).unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    fs::write(shot(2), b"png").unwrap();
+    let wrong = until(&found, &shot(2));
+    drop(watcher);
+    fs::remove_dir_all(home).unwrap();
+    assert!(wrong.is_empty());
 }

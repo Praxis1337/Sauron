@@ -208,9 +208,9 @@ pub fn compute_snapshot(
         segments: today_segments.clone(),
         hosts: hosts_in_window(today_start, today_end),
     };
-    // Cover the previous calendar week even on the first day of a month.
-    let span = (today.day() as usize).max(14);
-    for (ago, timeline) in timelines.iter_mut().enumerate().take(span).skip(1) {
+    // Every day there's room for: the island's calendar goes back into last
+    // month too.
+    for (ago, timeline) in timelines.iter_mut().enumerate().skip(1) {
         let day = today - Duration::days(ago as i64);
         if let Some((ds, de)) = local_day_bounds(day) {
             let (act, lck, grs, first, segs) = day_timeline_and_totals(&all, ds, de);

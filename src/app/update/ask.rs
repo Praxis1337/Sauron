@@ -41,7 +41,7 @@ impl App {
                 if !self.busy {
                     // Not opened after all, as when it's cancelled.
                     if let Some((id, _)) = self.pending_browser.take() {
-                        self.waiting_browser.take_if(|(waiting, _)| *waiting == id);
+                        self.waiting_browser.retain(|(waiting, _)| *waiting != id);
                     }
                     self.next();
                     if self.modal.is_none() {

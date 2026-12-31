@@ -780,3 +780,143 @@ fn monitor_counts_screenshot_and_device_checks_independently() {
     assert!(!app.active());
     fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn your_own_web_page_is_not_someone_watching() {
+    let mut desk = VncDesk::new("web");
+    // The browser's three connections to 127.0.0.1:5500, each from both
+    // ends, as the kernel lists them; then three others on a reload.
+    let load = |from: u16| {
+        (from..from + 3)
+            .flat_map(|at| {
+                [
+                    format!("0: 0100007F:{at:04X} 0100007F:157C 01"),
+                    format!("0: 0100007F:157C 0100007F:{at:04X} 01"),
+                ]
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for from in [0xBBD0, 0xBBE0] {
+        desk.rows(&load(from));
+        desk.poll();
+    }
+    let count = desk.app.to_review();
+    std::fs::remove_dir_all(&desk.home).unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn the_log_never_says_an_ignored_connection_closed_while_it_is_open() {
+    let mut desk = VncDesk::new("ignored-later");
+    // SSH from 192.0.2.42, alerted.
+    desk.rows("0: 0500000A:0016 2A0200C0:C738 01");
+    desk.poll();
+    assert_eq!(desk.app.unseen, 1);
+    // Added to the ignored addresses in Settings, still connected.
+    desk.app
+        .c
+        .ignored_hosts
+        .insert("192.0.2.42".into(), "laptop".into());
+    desk.poll();
+    let audit = desk.audit();
+    std::fs::remove_dir_all(&desk.home).unwrap();
+    assert!(!audit.contains("connection_closed"), "{audit}");
+}
+
+#[test]
+fn one_dead_alert_window_does_not_end_them_all() {
+    let (mut app, home) = home_app("dead-window");
+    app.welcome = None;
+    app.modal = None;
+    app.c.auto_alert_modal = true;
+    // Closed to the background: no window of its own on screen.
+    app.hidden = true;
+    let _ = app.update(Msg::Simulate);
+    assert!(app.alert.is_some());
+    // The window's program dies without an answer.
+    let alert = crate::popup::Alert {
+        title: "t",
+        says: "s",
+        facts: &[],
+        kind: "remote",
+    };
+    let died = crate::popup::show(
+        std::path::Path::new("/bin/false"),
+        true,
+        true,
+        &alert,
+        &Default::default(),
+    );
+    assert!(died.is_err());
+    let _ = app.update(Msg::AlertClosed(died));
+    // Sauron is opened, the alert answered, Sauron closed again.
+    let _ = app.update(Msg::Close);
+    // A minute later.
+    app.alert_window_retry = Some(Instant::now());
+    let mut lost = Vec::new();
+    for n in 1..=3 {
+        let id = format!("root (uid 0) from 203.0.113.{n}, session {n}");
+        let _ = app.update(Msg::Sessions(0, Ok(BTreeSet::from([id.clone()]))));
+        if app.alert.is_none() {
+            lost.push(id);
+        }
+    }
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(lost.is_empty(), "never shown: {lost:?}");
+}
+
+#[test]
+fn a_second_account_from_the_same_place_is_told() {
+    let (mut app, home) = home_app("second-account");
+    app.user_name = "me".into();
+    let login = |user: &str, line: &str| sauron::logins::Login {
+        user: user.into(),
+        line: line.into(),
+        host: "203.0.113.9".into(),
+        time: 1_798_000_000,
+        here: false,
+        own_tmux: false,
+    };
+    let before = app.unseen;
+    let mine = "your account from 203.0.113.9, session 7".to_owned();
+    let root = "root (uid 0) from 203.0.113.9, session 8".to_owned();
+    let _ = app.update(Msg::Login(login("me", "pts/1")));
+    let _ = app.update(Msg::Sessions(0, Ok(BTreeSet::from([mine.clone()]))));
+    assert_eq!(app.unseen, before + 1, "one login, one alert");
+    let _ = app.update(Msg::Login(login("root", "pts/2")));
+    let _ = app.update(Msg::Sessions(0, Ok(BTreeSet::from([mine, root]))));
+    let told = app.unseen - before;
+    std::fs::remove_dir_all(home).unwrap();
+    assert_eq!(told, 2);
+}
+
+#[test]
+fn the_camera_s_since_is_from_this_time() {
+    use sauron::devices::{Device, Event, User};
+    let on = || {
+        Msg::Devices(Event::On {
+            device: Device::Camera,
+            users: vec![User {
+                pid: 42,
+                uid: Some(1000),
+                program: "zoom".into(),
+            }],
+            stopped: false,
+        })
+    };
+    for key in [Switch::Devices, Switch::Monitoring] {
+        let (mut app, home) = home_app(&format!("since-{key:?}"));
+        let _ = app.update(on());
+        // That was at 01:02.
+        app.desktop_clock.camera.as_mut().unwrap().1 = "99:99".into();
+        let _ = app.update(Msg::Toggle(key, false));
+        assert!(app.island_privacy().camera.is_none());
+        // The call ends; hours later the checks are on again, and another.
+        let _ = app.update(Msg::Toggle(key, true));
+        let _ = app.update(on());
+        let since = app.island_privacy().camera.unwrap().1;
+        std::fs::remove_dir_all(home).unwrap();
+        assert_ne!(since, "99:99", "{key:?}");
+    }
+}

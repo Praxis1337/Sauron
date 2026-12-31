@@ -412,6 +412,43 @@ pub struct GnomeBanners {
     backoff: Backoff,
 }
 
+#[cfg(test)]
+struct Pretend(bool, bool);
+
+#[cfg(test)]
+impl Setting for Pretend {
+    fn exists(&mut self) -> Option<bool> {
+        Some(true)
+    }
+    fn get(&mut self) -> Option<bool> {
+        Some(self.0)
+    }
+    fn set(&mut self, on: bool) -> bool {
+        self.0 = on;
+        true
+    }
+    fn marked(&mut self) -> bool {
+        self.1
+    }
+    fn mark(&mut self) -> bool {
+        self.1 = true;
+        true
+    }
+    fn unmark(&mut self) -> bool {
+        self.1 = false;
+        true
+    }
+}
+
+#[cfg(test)]
+impl GnomeBanners {
+    /// GNOME's setting, made up.
+    pub fn pretend(tray: &mut Tray, now: Instant) -> Self {
+        let owner = Box::leak(Box::new(Owner::new()));
+        Self::with(Box::new(Pretend(true, false)), owner, tray, now)
+    }
+}
+
 impl GnomeBanners {
     /// Starts from GNOME's setting: banners already off without the marker
     /// are GNOME's Do Not Disturb, and the island starts in it.

@@ -297,6 +297,8 @@ impl App {
                     "Open now".to_string()
                 } else if partly {
                     "Part of its data is still open".to_string()
+                } else if self.plain_in(b_folders).is_some() {
+                    "Its data can be read".to_string()
                 } else {
                     "Locks when you close it".to_string()
                 };
@@ -312,6 +314,9 @@ impl App {
                     _ if !protected => (BadgeState::Neutral, "Not protected"),
                     _ if open => (BadgeState::Unlocked, "Open"),
                     _ if partly => (BadgeState::Unlocked, "Partly open"),
+                    _ if self.plain_in(b_folders).is_some() => {
+                        (BadgeState::Unlocked, "Not encrypted")
+                    }
                     _ => (BadgeState::Locked, "Locked"),
                 };
 
@@ -388,6 +393,7 @@ impl App {
                     }
                     _ if !is_managed => (BadgeState::Neutral, "Not encrypted"),
                     _ if open => (BadgeState::Unlocked, "Open"),
+                    _ if self.in_plain.contains_key(dir) => (BadgeState::Unlocked, "Not encrypted"),
                     _ => (BadgeState::Locked, "Locked"),
                 };
 

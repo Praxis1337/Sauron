@@ -1182,6 +1182,7 @@ fn browser_and_share_unlocks_scope_to_their_own_folders() {
         is_text: false,
         file_count: 1,
         total_bytes: 1024,
+        resume_id: None,
         paired: false,
     }));
     let _ = app.update(Msg::ShareAccept(2));
@@ -1523,6 +1524,7 @@ fn remove_encryption_modal_surfaces_damaged_files_and_skip_recovery() {
     let damaged = vault::DamagedFiles {
         folder: brave.clone(),
         files: vec!["Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log".to_string()],
+        folders: Vec::new(),
     };
     let _ = app.update(Msg::EncryptionRemoved(
         vec![brave.clone()],
@@ -1572,6 +1574,7 @@ fn remove_all_modal_handles_damaged_files_and_skip_recovery() {
     let damaged = vault::DamagedFiles {
         folder: brave.clone(),
         files: vec!["Default/café résumé [1].log".to_string()],
+        folders: Vec::new(),
     };
     let _ = app.update(Msg::Reset(Err(vault::RemoveError {
         message: "1 encrypted file failed its integrity check".into(),
@@ -1987,17 +1990,17 @@ fn a_browser_asked_for_while_sauron_is_busy_is_asked_about_after() {
     assert!(asked(&app));
     app.busy = true;
     let _ = app.update(click());
-    assert!(app.waiting_browser.is_none());
+    assert!(app.waiting_browser.is_empty());
     let _ = app.update(Msg::OpenBrowser("zen".into(), Vec::new()));
-    assert!(app.waiting_browser.is_some());
+    assert!(!app.waiting_browser.is_empty());
     app.busy = false;
     let _ = app.update(Msg::Close);
-    assert!(app.modal.is_none() && app.waiting_browser.is_none());
+    assert!(app.modal.is_none() && app.waiting_browser.is_empty());
     // One left over from an unlock that never started doesn't count as asked.
     app.pending_browser = Some(("zen".into(), link.clone()));
     app.busy = true;
     let _ = app.update(click());
-    assert!(app.waiting_browser.take().is_some());
+    assert!(app.waiting_browser.pop_front().is_some());
     app.pending_browser = None;
     app.busy = false;
     // A popup on screen isn't pushed aside: once it closes.
@@ -2195,4 +2198,38 @@ fn locking_everything_goes_on_once_its_programs_have_closed() {
     let _ = app.update(Msg::LockBusyCheck(app.lock_busy_gen));
     assert!(app.busy && app.modal.is_none());
     assert_eq!(app.pending.len(), 1);
+}
+
+#[test]
+fn two_browsers_asked_for_while_sauron_is_busy_both_open() {
+    use sha2::Digest;
+    use std::os::unix::fs::PermissionsExt;
+    let (mut app, home) = calm_app("browsers-wait");
+    std::fs::create_dir_all(&app.p.vault_dir).unwrap();
+    std::fs::set_permissions(&app.p.vault_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let zen = home.join(".zen");
+    for profile in [zen.clone(), home.join(".config/google-chrome")] {
+        std::fs::create_dir_all(&profile).unwrap();
+        let path = profile.as_os_str().as_encoded_bytes();
+        let store = format!("sg-{:x}", sha2::Sha256::digest(path));
+        let store = app.p.vault_dir.join(store);
+        std::fs::create_dir_all(store.join("cipher")).unwrap();
+        std::fs::write(store.join("path"), path).unwrap();
+        std::fs::write(store.join("mount-id"), "1:1").unwrap();
+        std::fs::write(store.join("cipher/gocryptfs.conf"), b"{}").unwrap();
+    }
+    app.busy = true;
+    app.locking = vec![zen.clone()];
+    for id in ["zen", "chrome"] {
+        let _ = app.update(Msg::OpenBrowser(id.into(), vec![format!("https://{id}")]));
+    }
+    let _ = app.update(Msg::BrowserLocked(zen, Ok(())));
+    let mut asked = Vec::new();
+    for _ in 0..3 {
+        asked.extend(app.pending_browser.clone().map(|(id, _)| id));
+        let _ = app.update(Msg::Close);
+        let _ = app.update(Msg::Tick);
+    }
+    let _ = std::fs::remove_dir_all(home);
+    assert_eq!(asked, ["zen", "chrome"]);
 }

@@ -20,6 +20,16 @@ fn main() -> ExitCode {
     // to read it. Started programs (gocryptfs, the alert window) reset this.
     // SAFETY: plain system call with constant arguments.
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
+    // Large buffers (a decoded wallpaper) go straight back to the system when
+    // freed. Left alone, glibc raises this limit up to 32 MB after the first
+    // one, and may keep the later ones for good. What a face check uses for
+    // each picture is smaller, and stays quick to get.
+    // SAFETY: only sets two of malloc's limits, before any thread starts.
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 8 << 20);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 8 << 20);
+    }
     // Always report the process name as "sauron" in ps / top / System Monitor,
     // even when launched from a pre-rename `beaucold` or `screenguard` binary.
     // SAFETY: `PR_SET_NAME` reads a NUL-terminated string (at most 16 bytes
@@ -154,10 +164,14 @@ fn run_gui(initial_tab: Tab, foreground: bool) -> ExitCode {
     // Show Sauron's icon for its program file in Files; off the
     // main thread, since it starts a program and may write a file.
     {
-        let home = paths.home_dir.clone();
+        let paths = paths.clone();
         let _ = std::thread::Builder::new()
             .name(sauron::THREAD_NAME.into())
-            .spawn(move || sauron::desktop::show_icon_in_files(&home));
+            .spawn(move || {
+                sauron::desktop::show_icon_in_files(&paths.home_dir);
+                // So can be deleting a big unencrypted copy.
+                sauron::vault::clear_cut_short(&paths);
+            });
     }
     // Copies an interrupted write left in Sauron's data folder.
     sauron::vault::remove_stale_data_temps(&paths);

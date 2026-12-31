@@ -5,8 +5,8 @@ use super::{RecentShareDone, SendPayload, ShareTransfer};
 use crate::app::{notify, notify_told, notify_urgent, App, Msg};
 use iced::Task;
 use sauron::share::{
-    crypto::is_wrong_code, discovery::PEER_TTL, left_out_text, transfer::free_space_bytes,
-    PeerLookupStatus, ShareEvent, TransferDirection, TransferState,
+    crypto::is_wrong_code, discovery::PEER_TTL, left_out_text, PeerLookupStatus, ShareEvent,
+    TransferDirection, TransferState,
 };
 use std::time::Instant;
 
@@ -199,8 +199,12 @@ impl App {
                 is_text,
                 file_count,
                 total_bytes,
+                resume_id,
                 paired,
             } => {
+                if let Some(resume_id) = resume_id {
+                    self.share.resume_ids.insert(id, resume_id);
+                }
                 let kind = if is_text {
                     "a text snippet"
                 } else if is_dir {
@@ -259,8 +263,7 @@ impl App {
                         } else {
                             32 * 1024 * 1024
                         };
-                        let enough_space = free_space_bytes(&save_dir)
-                            .is_none_or(|avail| avail >= total_bytes.saturating_add(headroom));
+                        let enough_space = self.share.room_for(id, &save_dir, headroom).is_ok();
                         if enough_space {
                             self.share.auto_accepted = (
                                 taken_bytes.saturating_add(total_bytes),
@@ -286,13 +289,12 @@ impl App {
                         if let Some((ip, pin)) = self.share.pending_pins.remove(&id) {
                             self.share.verified_pins.insert(ip, pin);
                         }
-                        self.share.banner = Some((
-                            format!(
-                                "Code verified — waiting for {} to accept {}.",
-                                t.peer_host, t.name
-                            ),
-                            false,
-                        ));
+                        let said = format!(
+                            "Code verified — waiting for {} to accept {}.",
+                            t.peer_host, t.name
+                        );
+                        self.share.waiting_banner = Some((id, said.clone()));
+                        self.share.banner = Some((said, false));
                     }
                     t.state = state;
                     self.follow_transfer();
@@ -333,7 +335,6 @@ impl App {
                 let saved_path_in_vault = saved_to
                     .as_deref()
                     .is_some_and(|p| self.vault_mount_for(p).is_some());
-                let uses_vault = self.share_uses_vault();
                 if let Some(t) = self.share.transfers.iter_mut().find(|t| t.id == id) {
                     if let Some((ip, pin)) = self.share.pending_pins.remove(&id) {
                         self.share.verified_pins.insert(ip, pin);
@@ -345,10 +346,7 @@ impl App {
                         total_bytes: t.total_bytes,
                         is_text: t.is_text,
                         left_out: t.left_out.len(),
-                        saved_in_vault: saved_path_in_vault
-                            || (t.direction == TransferDirection::Receive
-                                && !t.is_text
-                                && uses_vault),
+                        saved_in_vault: saved_path_in_vault,
                         at: Instant::now(),
                     });
                     t.state = TransferState::Done {
@@ -417,9 +415,23 @@ impl App {
                 self.share.banner = Some((error, true));
                 return self.share_ended(id);
             }
+            ShareEvent::TransferLeftOut { id, names } => {
+                if let Some(t) = self.share.transfers.iter_mut().find(|t| t.id == id) {
+                    t.left_out.extend(names);
+                }
+            }
             ShareEvent::TransferCancelled { id } => {
                 self.share.pending_pins.remove(&id);
                 if let Some(t) = self.share.transfers.iter_mut().find(|t| t.id == id) {
+                    // Nothing is on its way there any more.
+                    let waited = matches!(
+                        t.state,
+                        TransferState::Connecting | TransferState::WaitingAccept
+                    );
+                    let own = self.share.waiting_banner.take_if(|(of, _)| *of == id);
+                    if let Some((_, own)) = own.filter(|_| waited) {
+                        self.share.banner.take_if(|(said, _)| *said == own);
+                    }
                     t.state = TransferState::Cancelled;
                 }
             }

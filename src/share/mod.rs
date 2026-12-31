@@ -179,6 +179,11 @@ pub enum ShareEvent {
         /// read, and links.
         left_out: Vec<String>,
     },
+    /// More that isn't sent, known only once the other post answered.
+    TransferLeftOut {
+        id: u64,
+        names: Vec<String>,
+    },
     IncomingOffer {
         id: u64,
         peer_host: String,
@@ -188,6 +193,8 @@ pub enum ShareEvent {
         is_text: bool,
         file_count: u64,
         total_bytes: u64,
+        /// Names the folder an interrupted try of it left (`received_before`).
+        resume_id: Option<[u8; 16]>,
         /// True when this peer IP already had an offer accepted under the active PIN.
         paired: bool,
     },
@@ -348,6 +355,9 @@ struct ReceiverGate {
 const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
 const PEER_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 const BEACON_INTERVAL: Duration = Duration::from_secs(2);
+/// The app hears about posts coming, going or changing this often at most,
+/// however many announcements arrive.
+const PEERS_EVERY: Duration = Duration::from_millis(250);
 
 /// Start the background Share service (UDP discovery + TCP encrypted listener).
 /// Returns a command channel and an event stream for the UI.
@@ -546,6 +556,10 @@ async fn service_loop(
     let mut visible = false;
     let mut hide_user = false;
     let mut beacon_tick = tokio::time::interval(beacon_interval);
+    let mut peers_changed = false;
+    let mut peers_told = Instant::now()
+        .checked_sub(PEERS_EVERY)
+        .unwrap_or_else(Instant::now);
     let mut udp_buf = [0u8; 256];
     let (lookup_tx, mut lookup_rx) =
         mpsc::unbounded_channel::<(u64, String, Result<SocketAddr, String>)>();
@@ -836,6 +850,12 @@ async fn service_loop(
                     }
                 }
             }
+            // What changed since the last list, told once it's due.
+            _ = tokio::time::sleep(PEERS_EVERY.saturating_sub(peers_told.elapsed())), if peers_changed => {
+                peers_changed = false;
+                peers_told = Instant::now();
+                let _ = ev_tx.send(ShareEvent::PeersUpdated(peers.sorted()));
+            }
             _ = beacon_tick.tick() => {
                 let (receiving, auto_turned_off) = {
                     let mut g = gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -915,8 +935,10 @@ async fn service_loop(
                             }
                         }
                         let matched_lookup = pending_lookups.remove(&src.ip());
-                        let recorded = peers.record(src.ip(), pkt, Instant::now());
-                        if recorded || matched_lookup.is_some() {
+                        peers_changed |= peers.record(src.ip(), pkt, Instant::now());
+                        if matched_lookup.is_some() || peers_changed && peers_told.elapsed() >= PEERS_EVERY {
+                            peers_changed = false;
+                            peers_told = Instant::now();
                             let _ = ev_tx.send(ShareEvent::PeersUpdated(peers.sorted()));
                         }
                         if let Some((seq, host, _)) = matched_lookup {

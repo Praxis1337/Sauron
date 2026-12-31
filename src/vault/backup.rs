@@ -68,11 +68,15 @@ fn new_backup_dir(p: &AppPaths, path: &Path) -> Result<PathBuf> {
     let parent = backups_dir(p)?;
     // A readable name; a number only if it's taken.
     for n in 1..1000 {
-        let dir = if n == 1 {
-            parent.join(format!("{name}-{stamp}"))
+        let name = if n == 1 {
+            format!("{name}-{stamp}")
         } else {
-            parent.join(format!("{name}-{stamp}-{n}"))
+            format!("{name}-{stamp}-{n}")
         };
+        if parent.join(&name).try_exists().map_err(err)? {
+            continue;
+        }
+        let dir = parent.join(format!("{COPYING}{name}"));
         match fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -143,8 +147,92 @@ fn flush_filesystem(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copy the original to a new backup folder on the local disk, checked.
+/// Starts the name of a copy that isn't whole yet: the original is still
+/// where it was, so one a crash or a power cut left can go.
+const COPYING: &str = ".copying-";
+/// The same, being deleted.
+const DELETING: &str = ".deleting-";
+
+fn left_with(p: &AppPaths, start: &str) -> Vec<PathBuf> {
+    let dir = local_disk(p).map(|disk| disk.join(BACKUPS));
+    let entries = dir.and_then(|dir| fs::read_dir(dir).ok());
+    let entries = entries.into_iter().flatten().flatten();
+    entries
+        .filter(|e| e.file_name().to_string_lossy().starts_with(start))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// Delete the unencrypted copies that were cut short: nothing mentions
+/// them. For a big one this takes a while.
+pub fn clear_cut_short(p: &AppPaths) {
+    if !left_with(p, COPYING).is_empty() {
+        // Nothing is copying while this has the vault's lock, held only for
+        // as long as giving them another name takes.
+        let Some(_lock) = operation_lock_now(p) else {
+            return;
+        };
+        set_cut_short_aside(p);
+    }
+    for copy in left_with(p, DELETING) {
+        let _ = remove_staged_tree(&copy);
+    }
+}
+
+fn set_cut_short_aside(p: &AppPaths) {
+    for copy in left_with(p, COPYING) {
+        let _ = move_new(
+            &copy,
+            &copy.with_file_name(format!("{DELETING}{}", unique())),
+        );
+    }
+}
+
+/// Delete a backup nothing mentions any more. Its new name says so first:
+/// stopped half way, the rest of it goes with the next [`clear_cut_short`].
+pub(super) fn delete_unneeded(kept: &Path) {
+    let going = kept.with_file_name(format!("{DELETING}{}", unique()));
+    let going = match move_new(kept, &going) {
+        Ok(()) => going,
+        Err(_) => kept.to_path_buf(),
+    };
+    let _ = remove_staged_tree(&going);
+}
+
+/// A copy on the local disk, checked, that has still to get its own name.
+pub(super) struct Copied {
+    dir: PathBuf,
+    /// Where it's going to be.
+    pub(super) whole: PathBuf,
+}
+impl Copied {
+    pub(super) fn dir(&self) -> &Path {
+        &self.dir
+    }
+    /// From now on it's a backup: only once something says where it is.
+    pub(super) fn keep(self) -> Result<PathBuf> {
+        move_new(&self.dir, &self.whole)?;
+        if let Some(parent) = self.whole.parent() {
+            sync_dir(parent)?;
+        }
+        Ok(self.whole)
+    }
+    pub(super) fn discard(self) {
+        let _ = remove_staged_tree(&self.dir);
+    }
+}
+
+#[cfg(test)]
 pub(super) fn to_local_disk(p: &AppPaths, original: &Path, folder: &Path) -> Result<PathBuf> {
+    copy_to_local_disk(p, original, folder)?.keep()
+}
+
+/// Copy the original to a new backup folder on the local disk, checked.
+pub(super) fn copy_to_local_disk(p: &AppPaths, original: &Path, folder: &Path) -> Result<Copied> {
+    set_cut_short_aside(p);
+    for copy in left_with(p, DELETING) {
+        let _ = remove_staged_tree(&copy);
+    }
     let dir = new_backup_dir(p, folder)?;
     if let Err(e) = copy_checked(original, &dir) {
         let _ = remove_staged_tree(&dir);
@@ -152,11 +240,13 @@ pub(super) fn to_local_disk(p: &AppPaths, original: &Path, folder: &Path) -> Res
             "Copying the original to this computer's local disk failed, so nothing was changed: {e}"
         ));
     }
-    Ok(dir)
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let whole = dir.with_file_name(name.trim_start_matches(COPYING));
+    Ok(Copied { dir, whole })
 }
 
-/// Empty `folder` (keeping the folder itself), once its contents are safe
-/// elsewhere.
+/// Empty `folder`, keeping the folder itself.
+#[cfg(test)]
 pub(super) fn empty(folder: &Path) -> Result<()> {
     for entry in fs::read_dir(folder).map_err(err)? {
         let path = entry.map_err(err)?.path();

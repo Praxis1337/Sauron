@@ -390,8 +390,7 @@ impl App {
         }
         let offer = self
             .share
-            .pending_offer()
-            .filter(|t| self.share.pending_vault_accept != Some(t.id))
+            .first_offer()
             .filter(|_| self.island_takes_offers());
         let Some(t) = offer else {
             return self.space_ask().or_else(|| self.sign_in_ask());
@@ -450,7 +449,7 @@ impl App {
     /// The hours can't be saved, or soon won't be: the island says so, or
     /// a notification does when there's no island.
     pub(in crate::app) fn island_space(&mut self) -> Task<Msg> {
-        if self.island_usable() {
+        if self.island_can_tell() {
             self.desktop_clock.asks += 1;
             self.desktop_clock.space = Some(ASK_SPACE | self.desktop_clock.asks);
             return Task::none();
@@ -459,6 +458,12 @@ impl App {
             .space_text()
             .map(|(title, why)| format!("{title}. {why}"));
         crate::app::system::notify(said.into_iter().collect())
+    }
+
+    /// Whether what it's given to say will be seen before long: not while
+    /// it waits for a display that can have it.
+    fn island_can_tell(&self) -> bool {
+        self.island_usable() && self.desktop_clock.waiting.is_none()
     }
 
     /// The island asking to sign in to Attendo again, until it's answered
@@ -482,7 +487,7 @@ impl App {
     /// Attendo's session ran out: the island asks to sign in again, or a
     /// notification says it when there's no island.
     pub(in crate::app) fn island_sign_in(&mut self) -> Task<Msg> {
-        if self.island_usable() {
+        if self.island_can_tell() {
             self.desktop_clock.asks += 1;
             self.desktop_clock.sign_in = Some(ASK_ATTENDO | self.desktop_clock.asks);
             return Task::none();
@@ -648,7 +653,7 @@ impl App {
     }
 
     /// The camera and the screen, while something uses them.
-    pub(super) fn island_privacy(&self) -> model::Privacy {
+    pub(in crate::app) fn island_privacy(&self) -> model::Privacy {
         let screen = (!self.sharers.is_empty()).then(|| {
             let mut tools: Vec<&str> = self.sharers.iter().map(|s| s.tool).collect();
             tools.dedup();
@@ -670,7 +675,7 @@ impl App {
     /// What waited to be said in an island that failed, or was turned off:
     /// notifications say it.
     fn say_without_island(&mut self) -> Task<Msg> {
-        if self.island_usable() {
+        if self.island_can_tell() {
             return Task::none();
         }
         let space = match self.desktop_clock.space.take() {
@@ -782,7 +787,7 @@ impl App {
             ASK_SHARE => {
                 let Some(t) = self
                     .share
-                    .pending_offer()
+                    .first_offer()
                     .filter(|t| share_ask_id(t.id) == id)
                     .map(|t| t.id)
                 else {
@@ -821,7 +826,7 @@ impl App {
         match cmd {
             model::FocusCmd::Toggle => return self.update(Msg::Flow(FocusMsg::Toggle)),
             model::FocusCmd::Stop => {
-                let minutes = (self.focus.timer.elapsed.max(0.) / 60.).round().max(1.) as u32;
+                let minutes = (self.focus.timer.worked().max(0.) / 60.).round().max(1.) as u32;
                 let detail = format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" });
                 self.tell(Kind::Stopped, "Focus stopped", detail, Instant::now());
                 return self.update(Msg::Flow(FocusMsg::Reset));

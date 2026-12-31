@@ -29,8 +29,8 @@ mod timer;
 mod unsaved;
 
 use saving::{conflict_notice, note_unsaved};
-use tasks::synced_steps;
 pub(in crate::app) use tasks::welcome_task;
+use tasks::{first_words, synced_steps};
 use timer::play_soft_chime;
 pub(in crate::app) use timer::timer_alert_text;
 pub(in crate::app) use unsaved::{save_on_stop, Unsaved};
@@ -294,12 +294,15 @@ impl App {
         }
     }
 
-    fn load_notes(&mut self) {
+    /// False when they couldn't be read: the page says why.
+    fn load_notes(&mut self) -> bool {
         let f = &mut self.focus;
         let dir = &f.dir;
         f.disk_folders = files::load_folders(dir);
         f.trash = files::list_trash(dir);
-        match files::load_notes(dir) {
+        let read = files::load_notes(dir);
+        let could = read.is_ok();
+        match read {
             Ok(notes) => f.notes = notes,
             Err(e) => {
                 f.error = format!("Couldn't read {}: {e}", dir.display());
@@ -310,6 +313,7 @@ impl App {
         f.graph_hover = None;
         f.graph_hover_prev = None;
         f.open_note(f.note);
+        could
     }
 
     /// Whether task editing is paused because `Tasks.md` couldn't be read.
@@ -323,6 +327,7 @@ impl App {
     fn refresh_notes(&mut self) {
         let f = &mut self.focus;
         let mut open = f.notes.get(f.note).map(|n| (n.path(), n.text.clone()));
+        let known: std::collections::HashSet<String> = f.notes.iter().map(Note::path).collect();
         // The list stays in order under a name being typed.
         let mut places: Option<HashMap<String, usize>> = f
             .naming
@@ -335,7 +340,7 @@ impl App {
             .collect();
         let editor = std::mem::replace(&mut f.editor, text_editor::Content::new());
         let mut name_draft = f.name_draft.clone();
-        self.load_notes();
+        let could = self.load_notes();
         let f = &mut self.focus;
         for mut n in local {
             match f.notes.iter().position(|x| x.path() == n.path()) {
@@ -375,11 +380,26 @@ impl App {
             } else {
                 f.open_note(i);
             }
-        } else if f.naming {
-            f.naming = false;
-            f.open_note(f.note);
-            f.error = format!("{path} was moved or deleted in another app.");
+            return;
         }
+        // Renamed or moved elsewhere: one note that wasn't there has its text.
+        let mut new = (f.notes.iter().enumerate())
+            .filter(|(_, n)| !text.is_empty() && n.text == text && !known.contains(&n.path()));
+        if let (Some((i, _)), None, false) = (new.next(), new.next(), f.naming) {
+            f.note = i;
+            f.editor = editor;
+            f.name_draft = f.notes[i].path();
+            return;
+        }
+        f.naming = false;
+        f.open_note(f.note);
+        // Another note is shown now: only to read, as the next words typed
+        // weren't meant for it.
+        f.read = true;
+        if !could {
+            return;
+        }
+        f.error = format!("{path} was moved or deleted in another app.");
     }
 
     /// Commit any typed-but-not-yet-entered subtask in `draft.new_step`.
@@ -542,6 +562,13 @@ impl App {
     /// Markdown rows have no permanent ids. Match each old row once, including
     /// the list, and restore the timer and editor by id instead of by title.
     pub(in crate::app) fn reload_tasks_preserving_selection(&mut self) {
+        let new_card = |f: &FocusUi| f.inline_editing.and_then(|id| f.task(id)).cloned();
+        // `Tasks.md` has a new card's words under the name they give it.
+        if new_card(&self.focus).is_some_and(|t| first_words(&t).is_some()) {
+            self.finish_new_card();
+        }
+        // One with nothing typed in it yet is in no file: it stays.
+        let card = new_card(&self.focus).filter(|t| t.title.is_empty());
         let f = &self.focus;
         let mut old = f.tasks.clone();
         let mut next = f.next_id;
@@ -576,6 +603,9 @@ impl App {
         f.unsaved_time
             .retain(|id, _| f.tasks.iter().any(|t| t.id == *id));
         f.next_id = next;
+        if let Some(card) = card {
+            f.tasks.insert(0, card);
+        }
         f.attached = attached.filter(|&id| f.task(id).is_some_and(|t| t.section != Section::Done));
         f.task_editor = editing.and_then(|(id, title_was)| {
             let draft = TaskDraft::from_task(f.task(id)?);

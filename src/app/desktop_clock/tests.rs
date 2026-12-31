@@ -11,7 +11,7 @@ use std::time::Duration;
 
 /// A fresh app, its home under `name`, its config changed by `set`
 /// before launch.
-fn test_app(name: &str, set: impl FnOnce(&mut Config)) -> (App, std::path::PathBuf) {
+pub(super) fn test_app(name: &str, set: impl FnOnce(&mut Config)) -> (App, std::path::PathBuf) {
     let home = std::env::temp_dir().join(format!("sauron-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     let mut config = Config {
@@ -384,6 +384,7 @@ fn share_offers_ask_in_the_island() {
         is_text: false,
         file_count: 1,
         total_bytes: 2_400_000,
+        resume_id: None,
         paired: false,
     }));
     let ask = rx.borrow().ask.clone().expect("the island asks");
@@ -443,6 +444,7 @@ fn accept_on_the_island(name: &str, is_text: bool, vault_locked: bool) -> (bool,
         is_text,
         file_count: 1,
         total_bytes: 2_400,
+        resume_id: None,
         paired: false,
     }));
     assert!(app.hidden && app.tab == Tab::Home);
@@ -648,6 +650,7 @@ fn a_share_offer_is_notified_while_an_alert_has_the_island() {
             is_text: false,
             file_count: 1,
             total_bytes: 2_400_000,
+            resume_id: None,
             paired: false,
         }))
         .units()
@@ -850,5 +853,25 @@ fn the_pill_says_once_that_it_can_be_slid() {
     app.c.save_atomic(&app.p).unwrap();
     let saved = sauron::config::Config::load(&app.p);
     assert!(saved.is_ok_and(|c| c.eye_slider_seen));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn while_the_island_waits_for_a_display_hours_are_told_elsewhere() {
+    use sauron::logtime::{watcher::ShutdownHandle, Saving};
+    let (mut app, _rx, home) = island_app("island-waits-space");
+    let clock = |app: &mut App, e| {
+        let generation = app.desktop_clock.generation;
+        let _ = app.update(Msg::ClockEvent(generation, e));
+    };
+    clock(&mut app, Event::Waiting("no display".into()));
+    let mut snap = app.logtime.snap.clone();
+    snap.saving = Saving::Full;
+    let handle = ShutdownHandle::noop_for_tests();
+    let _ = app.update(Msg::LogTimeUpdated(Box::new(snap), handle));
+    assert!(app.desktop_clock.space.is_none());
+    // It says itself whether it still waits.
+    clock(&mut app, Event::Shown(false));
+    assert!(app.desktop_clock.waiting.is_none());
     std::fs::remove_dir_all(home).unwrap();
 }

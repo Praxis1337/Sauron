@@ -29,7 +29,7 @@ use sauron::{
     logtime::{DayStatus, WEEKDAY_LETTERS},
     vault,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The rounded icon square in a card's header.
 fn badge<'a>(k: Colors, glyph: Icon, lit: bool, size: f32) -> El<'a> {
@@ -438,6 +438,8 @@ impl App {
         let open = self.open_count();
         let (state, color) = if let Some(l) = self.vault_open_label() {
             (l, k.warning)
+        } else if let Some(l) = self.vault_plain_label() {
+            (l, k.warning)
         } else if managed {
             ("All locked".to_string(), k.success)
         } else {
@@ -462,34 +464,45 @@ impl App {
         if shape == Shape::Tall {
             // Each protected browser and folder, open or locked.
             let (browsers, folders) = self.vault_lists();
-            let mut items: Vec<(String, bool)> = browsers
+            let word = |f: &[PathBuf]| {
+                if f.iter().any(|d| self.shows_open(d)) {
+                    "Open"
+                } else if self.plain_in(f).is_some() {
+                    "Not encrypted"
+                } else {
+                    "Locked"
+                }
+            };
+            let mut items: Vec<(String, &str)> = browsers
                 .iter()
                 .filter(|(_, f, _, protected, _)| *protected && !f.is_empty())
-                .map(|(b, f, ..)| {
-                    (
-                        browser_title(b).to_string(),
-                        f.iter().any(|d| self.shows_open(d)),
-                    )
-                })
+                .map(|(b, f, ..)| (browser_title(b).to_string(), word(f)))
                 .collect();
             items.extend(folders.iter().map(|(_, d)| {
                 let name = d
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| d.display().to_string());
-                (name, self.shows_open(d))
+                (name, word(std::slice::from_ref(d)))
             }));
-            let any_open = items.iter().any(|(_, o)| *o);
+            let any_open = items.iter().any(|(_, s)| *s == "Open");
             let room =
                 (((h - 150. - if any_open { 44. } else { 0. }) / 31.).floor() as usize).max(1);
             let mut list = Column::new().spacing(0);
-            for (name, is_open) in items.iter().take(room) {
+            for (name, state) in items.iter().take(room) {
                 list = list.push(
                     container(
                         row![
-                            dot(if *is_open { k.warning } else { k.success }, 7.),
+                            dot(
+                                if *state == "Locked" {
+                                    k.success
+                                } else {
+                                    k.warning
+                                },
+                                7.
+                            ),
                             single_line(name, 13, k.text),
-                            label(if *is_open { "Open" } else { "Locked" }, 11, k.tertiary),
+                            label(*state, 11, k.tertiary),
                         ]
                         .spacing(9)
                         .align_y(Alignment::Center),

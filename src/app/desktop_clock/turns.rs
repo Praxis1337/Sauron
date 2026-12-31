@@ -77,6 +77,12 @@ pub struct Turn {
 #[derive(Debug)]
 struct Hold {
     by: By,
+    /// When it was paused.
+    since: Instant,
+    /// It had only just begun itself, as a second name of the other would.
+    fresh: bool,
+    /// Its other one stopped since: looked at once.
+    judged: bool,
     /// What it waited for ended: when it plays again.
     back: Option<Instant>,
 }
@@ -87,6 +93,8 @@ struct Known {
     can_pause: bool,
     /// What it was asked to be (playing or not), and when.
     asked: Option<(bool, Instant)>,
+    /// When it last began, by itself or asked to.
+    began: Option<Instant>,
     /// Since when it's gone from the bus.
     gone: Option<Instant>,
 }
@@ -102,6 +110,10 @@ impl Known {
 pub struct Turns {
     known: HashMap<String, Known>,
     holds: HashMap<String, Hold>,
+    /// How often in a row two began together and one stopped by itself as
+    /// soon as the other was paused for it: twice, and they're one player
+    /// under two names.
+    echoes: HashMap<(String, String), u8>,
     /// The first look only learns what's there.
     looked: bool,
     /// The microphone in use, as last heard, and since when it differs
@@ -145,6 +157,9 @@ impl Turns {
     fn ask(&mut self, name: &str, play: bool, now: Instant, turn: &mut Turn) {
         if let Some(k) = self.known.get_mut(name) {
             k.asked = Some((play, now));
+            if play {
+                k.began = Some(now);
+            }
         }
         turn.acts.push(if play {
             Do::Play(name.to_owned())
@@ -165,15 +180,32 @@ impl Turns {
             .known
             .iter()
             .filter(|(n, k)| k.plays() && k.can_pause && Some(n.as_str()) != but)
+            .filter(|(n, _)| but.is_none_or(|but| !self.one_player(n, but)))
             .map(|(n, _)| n.clone())
             .collect();
         names.sort();
         for n in &names {
             self.ask(n, false, now, turn);
             let by = by.clone();
-            self.holds.insert(n.clone(), Hold { by, back: None });
+            let began = self.known.get(n).and_then(|k| k.began);
+            let hold = Hold {
+                by,
+                since: now,
+                fresh: began.is_some_and(|at| now.saturating_duration_since(at) < ANSWER),
+                judged: false,
+                back: None,
+            };
+            self.holds.insert(n.clone(), hold);
         }
         names
+    }
+
+    /// Whether two names were seen to be one player.
+    fn one_player(&self, a: &str, b: &str) -> bool {
+        [(a, b), (b, a)].iter().any(|(a, b)| {
+            let pair = ((*a).to_owned(), (*b).to_owned());
+            self.echoes.get(&pair).is_some_and(|n| *n >= 2)
+        })
     }
 
     /// Those waiting for `name`.
@@ -201,6 +233,7 @@ impl Turns {
                         playing,
                         can_pause: s.can_pause,
                         asked: None,
+                        began: (playing && self.looked).then_some(now),
                         gone: None,
                     },
                 );
@@ -231,7 +264,10 @@ impl Turns {
                 None => {
                     k.playing = playing;
                     match (was, playing) {
-                        (false, true) => started.push(s.name.to_owned()),
+                        (false, true) => {
+                            k.began = Some(now);
+                            started.push(s.name.to_owned());
+                        }
                         (true, false) => ended.push(s.name.to_owned()),
                         _ => {}
                     }
@@ -263,6 +299,7 @@ impl Turns {
             .collect();
         for name in gone {
             self.known.remove(&name);
+            self.echoes.retain(|(a, b), _| *a != name && *b != name);
             let place = self.holds.remove(&name).map(|h| h.by);
             for h in self.waiting(&name) {
                 match &place {
@@ -296,8 +333,19 @@ impl Turns {
         }
 
         for name in &ended {
-            for h in self.waiting(name) {
+            let by = By::Player(name.clone());
+            for (held, h) in self.holds.iter_mut().filter(|(_, h)| h.by == by) {
                 h.back = Some(now + BACK);
+                if std::mem::replace(&mut h.judged, true) {
+                    continue;
+                }
+                let echoes = self.echoes.entry((name.clone(), held.clone()));
+                let echoes = echoes.or_default();
+                if h.fresh && now.saturating_duration_since(h.since) < ANSWER {
+                    *echoes = echoes.saturating_add(1);
+                } else if *echoes < 2 {
+                    *echoes = 0;
+                }
             }
         }
         for name in started {
@@ -627,5 +675,53 @@ mod tests {
         assert_eq!(look(Some(true), true, true, 9500), (0, false));
         look(Some(true), true, false, 10_000);
         assert_eq!(look(Some(true), true, false, 14_000), (0, false));
+    }
+
+    #[test]
+    fn one_player_under_two_names_plays_on() {
+        let mut d = Desk::new(ON, &[("playerctld", false), ("spotify", false)]);
+        d.set("spotify", true);
+        let (mut acts, mut at) = (Vec::new(), 0);
+        for _ in 0..40 {
+            // They are one player: what's done to either is done to both.
+            let plays = d.players.iter().find(|p| p.0 == "spotify").unwrap().1;
+            d.set("playerctld", plays);
+            at += 500;
+            for act in d.look(500).acts {
+                let (name, plays) = match &act {
+                    Do::Pause(n) => (n.clone(), false),
+                    Do::Play(n) => (n.clone(), true),
+                };
+                d.set("spotify", plays);
+                d.set("playerctld", plays);
+                acts.push(format!(
+                    "{at} ms: {} {name}",
+                    if plays { "play" } else { "pause" }
+                ));
+            }
+        }
+        let pauses = acts.iter().filter(|a| a.contains("pause")).count();
+        assert!(pauses <= 2, "paused {pauses} times in 20 s");
+    }
+
+    #[test]
+    fn two_players_stay_two_whatever_is_stopped_at_once() {
+        let mut d = Desk::new(ON, &[("spotify", false), ("zen", false)]);
+        d.look(100);
+        d.set("spotify", true);
+        d.look(100);
+        for again in 0..4 {
+            d.look(10_000);
+            // A wrong video, stopped within the second.
+            d.set("zen", true);
+            assert_eq!(d.look(100).acts, [Do::Pause("spotify".into())], "{again}");
+            d.set("spotify", false);
+            d.look(100);
+            d.set("zen", false);
+            d.look(700);
+            assert_eq!(d.look(2_000).acts, [Do::Play("spotify".into())], "{again}");
+            d.set("spotify", true);
+            d.look(100);
+        }
     }
 }

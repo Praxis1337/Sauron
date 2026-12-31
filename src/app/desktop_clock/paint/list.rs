@@ -626,4 +626,22 @@ mod tests {
             "2h"
         );
     }
+
+    #[test]
+    fn a_long_word_can_be_opened() {
+        let mut fonts = Fonts::new();
+        let mut t = notify::Tray::default();
+        let link = "https://discord.com/channels/123456789012345678/987654321098765432";
+        t.add(Notice::example("Chat", "Ana", link), Instant::now(), true);
+        t.add(
+            Notice::example("Chat", "Bob", &"x".repeat(200)),
+            Instant::now(),
+            true,
+        );
+        let groups = t.groups();
+        let laid = list_layout(&mut fonts, &list(&t, &groups, 0., &[], &[]));
+        let notes = &laid.groups[0].notes;
+        let whole = |n: &LaidNote| n.more_text || !n.lines.concat().contains('\u{2026}');
+        assert!(notes.iter().all(whole), "cut, with nothing to open it");
+    }
 }

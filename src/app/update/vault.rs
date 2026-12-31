@@ -35,9 +35,7 @@ impl App {
                     .chain(self.c.encrypt_dirs.iter())
                     .cloned()
                     .collect();
-                if (self.share.has_active_receive() && self.share_uses_vault())
-                    || self.share.has_active_send_in(&vault_dirs)
-                {
+                if self.share_transfer_uses(&vault_dirs) {
                     self.notice =
                         "Wait for the active encrypted Share transfer to finish (or cancel it) before locking your Vault."
                             .into();
@@ -60,7 +58,13 @@ impl App {
                     return self.update(Msg::BrowserGuide(None));
                 }
                 if !self.something_open() {
-                    self.notice = "All protected items are already locked.".into();
+                    self.notice = match self.in_plain.keys().next() {
+                        Some(dir) => format!(
+                            "{} can’t be locked: its files aren’t encrypted now.",
+                            self.folder_display_name(dir)
+                        ),
+                        None => "All protected items are already locked.".into(),
+                    };
                     return Task::none();
                 }
                 let busy = vault::in_use(&self.p).unwrap_or_default();
@@ -426,6 +430,7 @@ impl App {
                 if let Ok(saved) = Config::load(&self.p) {
                     self.c.encrypt_dirs = saved.encrypt_dirs;
                 }
+                self.unlist_unencrypted(&folders);
                 self.refresh_vault();
                 self.sync_launchers();
                 let measure = self.refresh_browsers();
@@ -546,30 +551,44 @@ impl App {
                             );
                         }
                         // Face unlock's saved keyring password is also stale now.
+                        let mut forget = Task::none();
                         if let Some(change) = self.face_changed {
                             // Off already; whatever is left of it goes.
                             if !change.cleared {
-                                let _ = self.forget_face_after_password_change();
+                                forget = self.forget_face_after_password_change();
                             }
                             self.face_pass_changed = true;
                         } else if self.face_enrolled || vault::face::enrolled(&self.p) {
-                            match self.forget_face_after_password_change() {
-                                Ok(()) => self.notice.push_str(
-                                    " Face unlock's saved password was cleared: set it up again in Settings.",
-                                ),
-                                Err(e) => self.notice.push_str(&format!(
-                                    " Face unlock's saved password could not be cleared: {e}"
-                                )),
-                            }
+                            forget = self.forget_face_after_password_change();
                         }
                         self.next();
                         // On to the second step: a new face.
                         if self.face_changed.is_some() && self.modal.is_none() {
                             self.open_face_steps();
                         }
+                        return forget;
                     }
                     Err(e) => self.error = e,
                 }
+            }
+            Msg::FacePasswordForgotten(result) => {
+                self.face_reading = false;
+                self.ask.face = None;
+                // With another face in the profile, it's off already.
+                if self.face_changed.is_some() {
+                    return Task::none();
+                }
+                const CHANGED: &str = "Folder password changed.";
+                if !self.notice.starts_with(CHANGED) {
+                    self.notice = CHANGED.into();
+                }
+                self.notice.push_str(&match result {
+                    Ok(()) => {
+                        " Face unlock's saved password was cleared: set it up again in Settings."
+                            .into()
+                    }
+                    Err(e) => format!(" Face unlock's saved password could not be cleared: {e}"),
+                });
             }
             Msg::RemoveAllPrompt => {
                 if !self.busy {
@@ -592,6 +611,8 @@ impl App {
                 if let Ok(saved) = Config::load(&self.p) {
                     self.c.encrypt_dirs = saved.encrypt_dirs;
                 }
+                let removed = std::mem::take(&mut self.removing_all);
+                self.unlist_unencrypted(&removed);
                 // Browsers that were protected open as installed again.
                 self.sync_launchers();
                 let measure = self.refresh_browsers();
@@ -1272,6 +1293,7 @@ impl App {
         self.close_pids.clear();
         self.error.clear();
         self.ask.note.clear();
+        self.removing_all = vault::registered_folders(&self.p).unwrap_or_default();
         let paths = self.p.clone();
         let pass = std::mem::take(&mut self.pass);
         Task::perform(

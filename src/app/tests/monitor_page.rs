@@ -229,3 +229,113 @@ fn the_page_rests_once_its_light_is_in() {
     assert!(shows(&app, "1 thing to review") && !app.animating());
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn someone_still_signed_in_is_not_no_one() {
+    let (mut app, home) = monitor_app("still-here");
+    let session = "root (uid 0) from 203.0.113.9, session 7".to_owned();
+    let here = Msg::Sessions(app.session_generation, Ok(BTreeSet::from([session])));
+    let _ = app.update(here);
+    assert!(shows(&app, "1 thing to review"));
+    let _ = app.update(Msg::Ack);
+    assert_eq!(app.sessions.len(), 1, "still signed in");
+    let words = |app: &App| {
+        let shown = window_texts(app, app.window_size);
+        [
+            "No one is connected",
+            "All good on this post",
+            "Nothing unusual right now.",
+        ]
+        .into_iter()
+        .filter(|w| shown.iter().any(|t| t == w))
+        .collect::<Vec<_>>()
+    };
+    let page = words(&app);
+    let _ = app.update(Msg::Status(None));
+    let popup = app.question().unwrap();
+    let _ = app.update(Msg::Close);
+    let _ = app.update(Msg::Status(Some(0)));
+    let area = app.question().unwrap();
+    let _ = app.update(Msg::Close);
+    // They leave: then it's true.
+    let gone = Msg::Sessions(app.session_generation, Ok(BTreeSet::new()));
+    let _ = app.update(gone);
+    assert_eq!(words(&app).len(), 3);
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(page.is_empty(), "{page:?}");
+    assert_ne!(popup.title, "All good on this post");
+    assert_ne!(area.title, "No one is connected");
+}
+
+#[test]
+fn a_viewer_still_connected_is_not_no_one() {
+    let (mut app, home) = monitor_app("still-watching");
+    let head = "sl  local_address rem_address   st\n";
+    let table = |rows: &str| {
+        std::fs::write(home.join("tcp"), format!("{head}{rows}\n")).unwrap();
+        std::fs::write(home.join("tcp6"), head).unwrap();
+    };
+    // As the app's own watcher does (`network_watch`), on made-up tables.
+    let mut now = Instant::now();
+    let mut poll = |app: &mut App| {
+        now += Duration::from_millis(500);
+        let mut watch = app.watch.lock().unwrap();
+        let previous = watch.unavailable;
+        let peers = watch.poll_paths(
+            &app.c,
+            &home.join("tcp"),
+            &home.join("tcp6"),
+            &home.join("log"),
+            now,
+        );
+        let news = Msg::Network {
+            previous,
+            peers,
+            closed: std::mem::take(&mut watch.closed),
+            ignored: std::mem::take(&mut watch.ignored),
+            vnc_events: std::mem::take(&mut watch.vnc_events),
+        };
+        drop(watch);
+        let _ = app.update(news);
+    };
+    table("");
+    poll(&mut app);
+    // 203.0.113.9 watches this screen over VNC.
+    table("0: 0500000A:170C 097100CB:C738 01");
+    poll(&mut app);
+    assert!(shows(&app, "1 thing to review"));
+    let _ = app.update(Msg::Ack);
+    poll(&mut app);
+    let calm = shows(&app, "No one is connected") || shows(&app, "All good on this post");
+    table("");
+    poll(&mut app);
+    assert!(shows(&app, "No one is connected") && shows(&app, "All good on this post"));
+    std::fs::remove_dir_all(&home).unwrap();
+    assert!(!calm);
+}
+
+#[test]
+fn a_sharing_program_still_running_is_not_nothing_unusual() {
+    let (mut app, home) = monitor_app("still-sharing");
+    let sharer = sauron::procs::Sharer {
+        pid: 41,
+        uid: 0,
+        program: "x11vnc".into(),
+        tool: "VNC server",
+    };
+    let scan = |found| sauron::procs::Scan {
+        found,
+        hidden: false,
+    };
+    let runs = Msg::Processes(app.process_generation, Ok(scan(vec![sharer])));
+    let _ = app.update(runs);
+    let _ = app.update(Msg::Ack);
+    let island = app.island_privacy().screen;
+    let calm = shows(&app, "Nothing unusual") || shows(&app, "All good on this post");
+    let ends = Msg::Processes(app.process_generation, Ok(scan(vec![])));
+    let _ = app.update(ends);
+    assert!(shows(&app, "Nothing unusual") && shows(&app, "All good on this post"));
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(island.is_some());
+    assert!(!calm);
+}

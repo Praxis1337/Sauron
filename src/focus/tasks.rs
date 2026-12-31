@@ -42,6 +42,9 @@ pub struct Task {
     /// Lines under it that Sauron doesn't use, as written: they stay with it,
     /// each under the step it was (how many steps are above it).
     pub extra: Vec<(usize, String)>,
+    /// How deep each step is under the ones above it, by its place in
+    /// `steps`; none written: all right under the task.
+    pub deeper: Vec<usize>,
 }
 
 impl Task {
@@ -54,7 +57,8 @@ impl Task {
     /// that's gone, it goes to the step above.
     pub fn set_steps(&mut self, steps: Vec<(String, bool)>) {
         let old = std::mem::replace(&mut self.steps, steps);
-        if self.extra.is_empty() {
+        let deeper = std::mem::take(&mut self.deeper);
+        if self.extra.is_empty() && deeper.is_empty() {
             return;
         }
         let mut taken = vec![false; self.steps.len()];
@@ -74,6 +78,24 @@ impl Task {
                 };
                 if let Some(at) = now[i] {
                     taken[at] = true;
+                }
+            }
+        }
+        if deeper.iter().any(|d| *d > 0) {
+            // What was under one that's gone takes its place.
+            let mut kept = deeper.clone();
+            for gone in (0..deeper.len()).filter(|&i| now.get(i) == Some(&None)) {
+                for (i, deep) in deeper.iter().enumerate().skip(gone + 1) {
+                    if *deep <= deeper[gone] {
+                        break;
+                    }
+                    kept[i] -= 1;
+                }
+            }
+            self.deeper = vec![0; self.steps.len()];
+            for (at, deep) in now.iter().zip(kept) {
+                if let Some(at) = at {
+                    self.deeper[*at] = deep;
                 }
             }
         }
@@ -382,6 +404,8 @@ struct OwnReader {
     under_own: bool,
     /// How far the last task's own line is indented, while it's the last.
     extra_indent: Option<usize>,
+    /// How far the last step, and each one it's under, is indented.
+    steps: Vec<usize>,
 }
 
 impl OwnReader {
@@ -535,6 +559,11 @@ pub fn parse_tasks_doc(text: &str) -> TasksDoc {
                     .push_str(said.strip_prefix(' ').unwrap_or(said));
                 own.extra_indent = None;
             } else if let Some((rest, done)) = step {
+                while own.steps.last().is_some_and(|over| *over >= indent) {
+                    own.steps.pop();
+                }
+                task.deeper.push(own.steps.len());
+                own.steps.push(indent);
                 task.steps.push((rest.trim().to_string(), done));
                 own.extra_indent = None;
             } else {
@@ -560,7 +589,19 @@ pub fn parse_tasks_doc(text: &str) -> TasksDoc {
         let time = time.trim_start_matches('\u{fe0f}').split_whitespace();
         let (time, more): (Vec<_>, Vec<_>) = time.partition(|word| is_time(word));
         let spent = parse_time(&time.join(" ")).unwrap_or(0);
-        let date = date.trim().to_string();
+        // Words after a date go with the title, like those after the time.
+        // One in the person's words ("next week") only ends at a `#tag`.
+        let mut date: Vec<_> = date.split_whitespace().collect();
+        let day = |word: &&str| chrono::NaiveDate::parse_from_str(word, "%Y-%m-%d").is_ok();
+        let after = match date.as_slice() {
+            [first, _, ..] if day(first) => 1,
+            [_, .., last] if last.strip_prefix('#').and_then(normalize_tag).is_some() => {
+                date.len() - 1
+            }
+            _ => date.len(),
+        };
+        let after = date.split_off(after);
+        let date = date.join(" ");
         // The list is the trailing `#tag` Sauron writes after the title. Tags
         // anywhere else are part of the title, and a lone hashtag is a title.
         let mut words: Vec<_> = rest.split_whitespace().collect();
@@ -573,6 +614,7 @@ pub fn parse_tasks_doc(text: &str) -> TasksDoc {
             words.pop();
         }
         // Anything else written after the time goes with the title.
+        words.extend(after);
         words.extend(more);
         if list.is_none() {
             list = tag(&words);
@@ -595,18 +637,25 @@ pub fn parse_tasks_doc(text: &str) -> TasksDoc {
         }
         own.close(&mut doc, section);
         own.started = true;
+        own.steps.clear();
         open_task = true;
         doc.tasks.push(Task {
             id: doc.tasks.len() as u64,
             title,
             description: String::new(),
-            // A ticked task belongs in Done wherever it was written.
-            section: if done { Section::Done } else { section },
+            // A ticked task belongs in Done wherever it was written, and one
+            // no longer ticked is to do again.
+            section: match section {
+                _ if done => Section::Done,
+                Section::Done => Section::Next,
+                section => section,
+            },
             list,
             date,
             spent,
             steps: Vec::new(),
             extra: Vec::new(),
+            deeper: Vec::new(),
         });
     }
     // Trim blank lines at the edges of ## Archive so round-tripping stays tidy.
@@ -665,16 +714,27 @@ pub fn format_task_lines(t: &Task, done: bool) -> Vec<String> {
         lines.map(|(_, text)| text.clone())
     };
     lines.extend(under(0));
+    // How deep the next step can be: one under the last, but not under a line
+    // that isn't a step, or it would be read as one of the person's own.
+    let mut most = 0;
     for (i, (step, step_done)) in t.steps.iter().enumerate() {
         let step = step.replace(['\r', '\n'], " ");
         let step = step.trim();
         if !step.is_empty() {
+            let deep = t.deeper.get(i).copied().unwrap_or(0).min(most);
             lines.push(format!(
-                "\t- [{}] {step}",
+                "{}- [{}] {step}",
+                "\t".repeat(deep + 1),
                 if *step_done { "x" } else { " " }
             ));
+            most = deep + 1;
         }
-        lines.extend(under(i + 1));
+        for line in under(i + 1) {
+            if !line.trim().is_empty() {
+                most = most.min((indent_of(&line) / 4).saturating_sub(1));
+            }
+            lines.push(line);
+        }
     }
     lines
 }

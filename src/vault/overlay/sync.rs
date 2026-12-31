@@ -50,6 +50,8 @@ pub(in crate::vault) enum SyncMode {
     /// from the copy too, but only once everything else has arrived.
     Update,
     Verify,
+    /// The same by sizes and exact dates alone: quick, for a second look.
+    VerifyDates,
     VerifyRemaining,
     /// Everything there is in the copy too, the same or written since.
     VerifyKept,
@@ -62,6 +64,8 @@ pub struct DamagedFiles {
     pub folder: PathBuf,
     /// Clean paths relative to `folder` (no leading `/`, no `..`).
     pub files: Vec<String>,
+    /// Which of them are folders: everything in one is out of reach.
+    pub folders: Vec<String>,
 }
 
 /// Failure returned by encryption removal. When unreadable encrypted files
@@ -256,9 +260,30 @@ pub(super) fn scan_eio_paths(view_root: &Path, excludes: &[String]) -> Vec<Strin
     found
 }
 
-pub(super) fn format_damaged_error(folder: &Path, rel_paths: &[String]) -> String {
+/// "2 folders and 1 file".
+pub fn folders_and_files(folders: usize, files: usize) -> String {
+    let some = |n: usize, one: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{n} {one}s")),
+    };
+    let both: Vec<String> = [some(folders, "folder"), some(files, "file")]
+        .into_iter()
+        .flatten()
+        .collect();
+    both.join(" and ")
+}
+
+pub(super) fn format_damaged_error(
+    folder: &Path,
+    rel_paths: &[String],
+    folders: &[String],
+) -> String {
     let n = rel_paths.len();
-    let mut out = if n == 1 {
+    let mut out = if !folders.is_empty() {
+        let what = folders_and_files(folders.len(), n - folders.len());
+        format!("{what} cannot be read, nor anything in a folder that can't:\n")
+    } else if n == 1 {
         "1 encrypted file failed its integrity check and cannot be read:\n".to_string()
     } else {
         format!("{n} encrypted files failed their integrity check and cannot be read:\n")
@@ -284,6 +309,14 @@ pub(super) fn map_rsync_spawn_err(e: io::Error) -> String {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What another program does right after each comparison, in tests: the
+    /// worst moment, as what it saves then has been compared already.
+    pub(super) static AFTER_COMPARING: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn sync_files_checked(
     from: &Path,
     to: &Path,
@@ -297,7 +330,7 @@ fn sync_files_checked(
     cmd.arg("-aHAX").arg("-8").arg("--numeric-ids");
     let verify = matches!(
         mode,
-        SyncMode::Verify | SyncMode::VerifyRemaining | SyncMode::VerifyKept
+        SyncMode::Verify | SyncMode::VerifyDates | SyncMode::VerifyRemaining | SyncMode::VerifyKept
     );
     if matches!(mode, SyncMode::Update) {
         cmd.args(["--checksum", "--delete-after"]);
@@ -306,7 +339,12 @@ fn sync_files_checked(
         cmd.arg("--sparse");
     }
     if verify {
-        cmd.args(["--dry-run", "--checksum", "--itemize-changes"]);
+        cmd.args(["--dry-run", "--itemize-changes"]);
+        // To the nanosecond: a file can be saved twice within a second.
+        cmd.arg(match mode {
+            SyncMode::VerifyDates => "--modify-window=-1",
+            _ => "--checksum",
+        });
         if matches!(mode, SyncMode::VerifyRemaining) {
             // Deleting some entries changes directory timestamps. Every
             // surviving file must still match its counterpart in the backup.
@@ -329,6 +367,10 @@ fn sync_files_checked(
             return Err(SyncErr::IoIntegrity(stderr));
         }
         return Err(SyncErr::Other(format!("rsync failed: {stderr}")));
+    }
+    #[cfg(test)]
+    if verify {
+        AFTER_COMPARING.with_borrow_mut(|then| then.iter_mut().for_each(|then| then()));
     }
     if verify && !out.stdout.is_empty() {
         return Err(SyncErr::Other(
@@ -436,6 +478,9 @@ pub(in crate::vault) fn enroll(
         let source_id = identity(path)?;
         if relocated {
             // `path` is already the empty mount point: nothing to swap.
+            if closed(path) {
+                guard(path, false)?;
+            }
             if fs::read_dir(path).map_err(err)?.next().is_some() {
                 return Err(format!(
                     "{} changed while it was being encrypted.",
@@ -507,12 +552,34 @@ pub(in crate::vault) fn finish_import(p: &AppPaths, path: &Path, pass: &str) -> 
     if swapped || closed(path) {
         guard(path, false)?;
     }
-    // By its inode alone (the disk has another number here), only when empty.
-    if current == expected || swapped && !has_entries(path)? {
-        return mark_imported(&root);
-    }
     let backup_dir = backup(path);
     let saved = backup_dir.join("original");
+    // By its inode alone (the disk has another number here), only when empty.
+    if current == expected || swapped && !has_entries(path)? {
+        // Stopped between the swap and the last look at the original.
+        let source_id = fs::read_to_string(root.join("source-id")).unwrap_or_default();
+        let unchecked = root.join(SWAPPING).is_file()
+            && !same_inode(&source_id, &expected)
+            && identity(&saved).is_ok_and(|now| same_inode(&now, &source_id))
+            && has_entries(&saved)?;
+        if !unchecked {
+            return mark_imported(&root);
+        }
+        // Locked all the same: the next unlock takes that look.
+        if pass.is_empty() {
+            return Ok(());
+        }
+        // A wrong password must not put the original back in reach.
+        let one = [path.to_path_buf()];
+        if let Err(e) = face::check_password(p, &one, pass) {
+            // Nor leave the empty folder open to new files.
+            if !has_entries(path)? {
+                guard(path, true)?;
+            }
+            return Err(e);
+        }
+        return check_swapped(p, path, &saved, pass);
+    }
     // The empty placeholder exists until the swap, so without it the import
     // finished (on another disk the folder's numbers differ: a home copied
     // or restored elsewhere). Never mark imported when the original folder is
@@ -532,6 +599,8 @@ pub(in crate::vault) fn finish_import(p: &AppPaths, path: &Path, pass: &str) -> 
     if !same_inode(&identity(&saved)?, &expected) || !same_inode(&current, &source_id) {
         return Err("Mount point identity changed. Original and encrypted data retained.".into());
     }
+    // Closed already if it stopped just before the swap.
+    moves::reopen(&saved)?;
     if has_entries(&saved)? {
         return Err("Import placeholder is occupied.".into());
     }
@@ -544,7 +613,7 @@ pub(in crate::vault) fn finish_import(p: &AppPaths, path: &Path, pass: &str) -> 
     // Emptied since: the encrypted copy may be all that's left, so it stays
     // as it is.
     if has_entries(path)? {
-        match_copy(p, path, pass).map_err(|e| {
+        match_copy(p, path, path, pass).map_err(|e| {
             format!(
                 "{e} {} isn't encrypted yet: its files are still there, unchanged.",
                 path.display()
@@ -552,15 +621,77 @@ pub(in crate::vault) fn finish_import(p: &AppPaths, path: &Path, pass: &str) -> 
         })?;
     }
     in_use_error(path)?;
+    // Closed, so nothing is saved in the folder until it's really open.
+    guard(&saved, true)?;
+    if !root.join(SWAPPING).try_exists().map_err(err)? {
+        put(&root.join(SWAPPING), b"1\n")?;
+        sync_dir(&root)?;
+    }
     exchange(path, &saved)?;
     sync_dir(&backup_dir)?;
     sync_dir(path.parent().unwrap())?;
-    mark_imported(&root)
+    check_swapped(p, path, &saved, pass)
 }
-/// Check the encrypted copy of `path`, the original still in its place. If
-/// it was written to since it was copied, the copy is brought up to date and
-/// checked again. The original is only read, so this can stop anywhere.
-fn match_copy(p: &AppPaths, path: &Path, pass: &str) -> Result<()> {
+/// The last look at an original just swapped for its encrypted copy: what was
+/// saved into it after it was compared goes into the copy too. Nothing
+/// reaches it by its path any more, so nothing comes after this. If it can't
+/// be done, the original goes back in its place.
+fn check_swapped(p: &AppPaths, path: &Path, saved: &Path, pass: &str) -> Result<()> {
+    let checked = (|| {
+        if !crate::browsers::users_of(Path::new("/proc"), saved).is_empty() {
+            return Err(format!(
+                "Close the programs using {} first: it's swapped for its encrypted copy.",
+                path.display()
+            ));
+        }
+        if has_entries(saved)? && !same_dates(p, path, saved, pass) {
+            match_copy(p, path, saved, pass)?;
+        }
+        Ok(())
+    })();
+    if closed(path) {
+        guard(path, false)?;
+    }
+    let Err(e) = checked else {
+        return mark_imported(&store(p, path));
+    };
+    let back = match has_entries(path) {
+        Ok(false) => exchange(path, saved),
+        Ok(true) => Err("files appeared in the folder meanwhile".into()),
+        Err(e) => Err(e),
+    };
+    if back.is_ok() {
+        let _ = fs::remove_file(store(p, path).join(SWAPPING));
+    }
+    Err(match back {
+        Ok(()) => format!(
+            "{e} {} isn't encrypted yet: its files are still there, unchanged.",
+            path.display()
+        ),
+        Err(why) => format!(
+            "{e} The files of {} are in {}: {why}.",
+            path.display(),
+            saved.display()
+        ),
+    })
+}
+/// Whether the encrypted copy of `path` surely has everything in `source`, by
+/// sizes and exact dates.
+fn same_dates(p: &AppPaths, path: &Path, source: &Path, pass: &str) -> bool {
+    let root = store(p, path);
+    let (view, tag) = (root.join("view"), id(path));
+    let skip = excludes_for(p, path);
+    let open = match mounted(&view, &tag) {
+        Ok(true) => Ok(()),
+        _ => crypt(p, &root.join("cipher"), Some(&view), &tag, pass),
+    };
+    let same = open.and_then(|_| sync_files(source, &view, &skip, SyncMode::VerifyDates));
+    unmount_view(&view, &tag).is_ok() && same.is_ok()
+}
+/// Check the encrypted copy of `path` against its original, now at `source`.
+/// If that was written to since it was copied, the copy is brought up to date
+/// and checked again. The original is only read, so this can stop anywhere.
+fn match_copy(p: &AppPaths, path: &Path, source: &Path, pass: &str) -> Result<()> {
     let root = store(p, path);
     let (cipher, view, tag) = (root.join("cipher"), root.join("view"), id(path));
     let skip = excludes_for(p, path);
@@ -571,7 +702,7 @@ fn match_copy(p: &AppPaths, path: &Path, pass: &str) -> Result<()> {
     let mut not_copied = None;
     for tries_left in (0..=3).rev() {
         open()?;
-        let same = sync_excluding(path, &view, true, &skip);
+        let same = sync_excluding(source, &view, true, &skip);
         unmount_view(&view, &tag)?;
         let Err(e) = same else {
             return Ok(());
@@ -579,10 +710,10 @@ fn match_copy(p: &AppPaths, path: &Path, pass: &str) -> Result<()> {
         if tries_left == 0 {
             return Err(not_copied.unwrap_or(e));
         }
-        removable_tree(path)?;
+        removable_tree(source)?;
         open()?;
-        let copied =
-            sync_files(path, &view, &skip, SyncMode::Update).and_then(|_| flush_filesystem(&view));
+        let copied = sync_files(source, &view, &skip, SyncMode::Update)
+            .and_then(|_| flush_filesystem(&view));
         unmount_view(&view, &tag)?;
         flush_filesystem(&cipher)?;
         not_copied = copied.err();
@@ -599,21 +730,82 @@ pub(super) fn original_in_place(p: &AppPaths, path: &Path) -> bool {
     };
     !root.join(IMPORTED).exists() && is("source-id") && !is("mount-id")
 }
+/// Whether the files of `path` are back in it, and only the end of removing
+/// its encryption is missing.
+fn back_in_place(p: &AppPaths, path: &Path) -> bool {
+    let restored = fs::read_to_string(store(p, path).join("restore-record"));
+    restored.is_ok_and(|was| identity(path).is_ok_and(|now| same_inode(&now, &was)))
+}
+/// Why a folder of the vault has its files in plain sight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plain {
+    /// Encrypting it stopped before its files were swapped for the encrypted
+    /// ones.
+    NotYet,
+    /// Its files are back, but removing its encryption stopped after that.
+    Back,
+}
+/// The vault's folders that anyone who gets into the home can read now,
+/// though they aren't open: never to be called locked.
+pub fn in_plain_sight(p: &AppPaths) -> std::collections::BTreeMap<PathBuf, Plain> {
+    if !p.vault_dir.is_dir() {
+        return Default::default();
+    }
+    let why = |path: PathBuf| {
+        let why = if original_in_place(p, &path) && has_entries(&path).unwrap_or(false) {
+            Plain::NotYet
+        } else if back_in_place(p, &path) {
+            Plain::Back
+        } else {
+            return None;
+        };
+        Some((path, why))
+    };
+    usable(p).into_iter().filter_map(why).collect()
+}
 /// Whether `folder` has everything its backup `kept` has, each file the same
 /// or written since.
 pub(super) fn has_all_of(folder: &Path, kept: &Path) -> bool {
     has_entries(folder).unwrap_or(false)
         && sync_files(kept, folder, &[], SyncMode::VerifyKept).is_ok()
 }
+/// In a folder's store: it isn't deleted when the encryption is removed.
+const KEEP: &str = "keep-encrypted";
 /// Noted in a folder's store once its import is complete.
 pub(in crate::vault) const IMPORTED: &str = "imported";
+/// Noted there from just before the swap until `IMPORTED`: the original is
+/// still to get its last look. Only this says so. Versions before 0.6.1
+/// never wrote `IMPORTED`, and the original they left beside a folder is
+/// older than what's in it: comparing the two would undo everything since.
+pub(super) const SWAPPING: &str = "swapping";
 pub(in crate::vault) fn mark_imported(root: &Path) -> Result<()> {
     let done = root.join(IMPORTED);
-    if done.try_exists().map_err(err)? {
-        return Ok(());
+    if !done.try_exists().map_err(err)? {
+        put(&done, b"1\n")?;
+        sync_dir(root)?;
     }
-    put(&done, b"1\n")?;
-    sync_dir(root)
+    let _ = fs::remove_file(root.join(SWAPPING));
+    Ok(())
+}
+
+/// An original left beside the folder by an earlier encryption, since
+/// removed, would be in the way: it gets a name of its own. Returns what to
+/// say about it.
+fn move_older_original(path: &Path) -> Result<Option<String>> {
+    let holder = backup(path);
+    let saved = holder.join("original");
+    if !saved.try_exists().map_err(err)? || !has_entries(&saved)? {
+        return Ok(None);
+    }
+    let mut name = holder.clone().into_os_string();
+    name.push(chrono::Local::now().format("-%Y%m%d-%H%M%S").to_string());
+    let older = PathBuf::from(name);
+    move_new(&holder, &older)?;
+    Ok(Some(format!(
+        "An older unencrypted copy of {} is at {}: delete it once you've checked it.",
+        path.display(),
+        older.join("original").display()
+    )))
 }
 
 pub(in crate::vault) fn import(
@@ -622,7 +814,42 @@ pub(in crate::vault) fn import(
     pass: &str,
     plan: backup::Plan,
 ) -> Result<Vec<String>> {
+    // The hidden folder may be deleted whole at the end: an original that a
+    // stopped move left in it goes back first, also with its note gone.
+    moves::put_back(path)?;
+    let older = move_older_original(path)?;
+    match (import_new(p, path, pass, plan), older) {
+        (Ok(mut notes), Some(older)) => {
+            notes.push(older);
+            Ok(notes)
+        }
+        (Err(e), Some(older)) => Err(format!("{e} {older}")),
+        (done, None) => done,
+    }
+}
+
+fn import_new(p: &AppPaths, path: &Path, pass: &str, plan: backup::Plan) -> Result<Vec<String>> {
     let pending = pending_backup(p, path)?;
+    // Its copy can't be reached, and isn't needed.
+    let left = match &pending {
+        None => moves::forget_unreachable(p, path)?,
+        Some(_) => None,
+    };
+    let mut done = import_from(p, path, pass, plan, pending).map_err(|e| match &left {
+        Some(left) => format!("{e} {left}"),
+        None => e,
+    })?;
+    done.extend(left);
+    Ok(done)
+}
+
+fn import_from(
+    p: &AppPaths,
+    path: &Path,
+    pass: &str,
+    plan: backup::Plan,
+    pending: Option<PathBuf>,
+) -> Result<Vec<String>> {
     let how = if pending.is_some() {
         backup::Plan::MoveFirst
     } else {
@@ -638,10 +865,47 @@ pub(in crate::vault) fn import(
                     path.display()
                 ));
             }
-            let kept = if let Some(kept) = pending {
-                removable_tree(&kept)?;
-                if let Err(e) = sync_files(path, &kept, &[], SyncMode::VerifyRemaining) {
-                    if !has_all_of(path, &kept) {
+            let resumed = pending.is_some();
+            let kept = match pending {
+                Some(kept) => kept,
+                None => keep_noted(p, path, backup::copy_to_local_disk(p, path, path)?)?,
+            };
+            sync_dir(&p.vault_dir)?;
+            removable_tree(&kept)?;
+            let aside = moves::set_aside(path)?;
+            if let Some(aside) = &aside {
+                // Nothing was deleted from it before: it has everything.
+                let complete = !resumed || moves::untouched(p, path);
+                // Nobody can open anything in it by now. Who already had can
+                // still write, unseen by the comparison.
+                let used = !crate::browsers::users_of(Path::new("/proc"), aside).is_empty();
+                let same = if used {
+                    Err("Close the programs using it first.".to_string())
+                } else if !complete {
+                    sync_files(aside, &kept, &[], SyncMode::VerifyRemaining)
+                } else {
+                    sync_files(aside, &kept, &[], SyncMode::Verify)
+                };
+                if let Err(e) = same {
+                    moves::put_back(path).map_err(|why| {
+                        format!(
+                            "{e} The files of {} are in {}: {why}",
+                            path.display(),
+                            aside.display()
+                        )
+                    })?;
+                    if !resumed {
+                        // Nothing was deleted: the folder has everything.
+                        forget_move(p, path)?;
+                        backup::delete_unneeded(&kept);
+                    }
+                    if !resumed || used {
+                        return Err(format!(
+                            "{} isn't encrypted yet: its files are all still there. {e}",
+                            path.display()
+                        ));
+                    }
+                    if !complete && !has_all_of(path, &kept) {
                         return Err(format!(
                             "Recovery paused. Compare {} with its original backup at {} before retrying. {e}",
                             path.display(), kept.display()
@@ -659,33 +923,28 @@ pub(in crate::vault) fn import(
                         Err(e) => Err(format!("{e} {still}")),
                     };
                 }
-                for copy in leftover_copies(p, path, &kept) {
-                    unmount_view(&copy.join("view"), &id(path))?;
-                    nothing_mounted_in(&copy)?;
-                    remove_staged_tree(&copy).map_err(err)?;
-                }
-                kept
-            } else {
-                let kept = backup::to_local_disk(p, path, path)?;
-                let noted = (|| -> Result<()> {
-                    sync_contents(path, &kept, true)?;
-                    note_move(p, path, &kept)
-                })();
-                if let Err(e) = noted {
-                    let _ = remove_staged_tree(&kept);
-                    return Err(e);
-                }
-                kept
-            };
-            sync_dir(&p.vault_dir)?;
-            backup::empty(path).map_err(|e| {
-                format!(
-                    "{e} The files of {} are safe in {}.",
-                    path.display(),
-                    kept.display()
-                )
-            })?;
+            }
+            // From here on, the backup is the one that has everything.
+            moves::no_longer_untouched(p, path)?;
+            if let Some(aside) = aside {
+                moves::delete_checked(path, &aside).map_err(|e| {
+                    format!(
+                        "{e} The files of {} are safe in {}.",
+                        path.display(),
+                        kept.display()
+                    )
+                })?;
+            }
+            for copy in leftover_copies(p, path, &kept) {
+                unmount_view(&copy.join("view"), &id(path))?;
+                nothing_mounted_in(&copy)?;
+                remove_staged_tree(&copy).map_err(err)?;
+            }
             if let Err(e) = enroll(p, path, pass, &kept, true) {
+                // Closed since the original left it.
+                if closed(path) {
+                    guard(path, false)?;
+                }
                 // A published registration is resumed by finish_import. Keep
                 // newer files written into the mount point during the import.
                 if store(p, path).try_exists().map_err(err)?
@@ -724,9 +983,14 @@ pub(in crate::vault) fn import(
             finish_import(p, path, pass)?;
             let holder = backup(path);
             let saved = holder.join("original");
-            match backup::to_local_disk(p, &saved, path) {
+            // Recorded before it gets its name: until then it isn't there,
+            // and the original beside the folder counts.
+            let kept = backup::copy_to_local_disk(p, &saved, path).and_then(|copied| {
+                backup::record(&store(p, path), &copied.whole)?;
+                copied.keep()
+            });
+            match kept {
                 Ok(kept) => {
-                    backup::record(&store(p, path), &kept)?;
                     remove_staged_tree(&holder).map_err(err)?;
                     sync_dir(path.parent().ok_or("Invalid folder")?)?;
                     Ok(vec![backup::reminder(path, &kept)])
@@ -1048,6 +1312,13 @@ pub(in crate::vault) fn remove_encryption_locked_skipping(
     ensure_view_dir(&view)?;
     unmount_view(&view, &tag)?;
     crypt(p, &root.join("cipher"), Some(&view), &tag, pass)?;
+    // What's in a folder left out can still be got back from the encrypted
+    // files, so they stay. Noted, as this can stop and be taken up again.
+    let keep = root.join(KEEP);
+    let is_folder = |rel: &String| fs::symlink_metadata(view.join(rel)).is_ok_and(|m| m.is_dir());
+    if confirmed_skip.iter().any(is_folder) && !keep.try_exists().map_err(err)? {
+        put(&keep, b"1\n")?;
+    }
     let stage = parent.join(format!(".screenguard-restore-{tag}"));
     let files = stage.join("files");
     let mut skip = remove_excludes_for(p, &path);
@@ -1081,12 +1352,18 @@ pub(in crate::vault) fn remove_encryption_locked_skipping(
                 }
                 damaged.sort();
                 damaged.dedup();
-                let message = format_damaged_error(path, &damaged);
+                let folders: Vec<String> = damaged
+                    .iter()
+                    .filter(|rel| fs::symlink_metadata(view.join(rel)).is_ok_and(|m| m.is_dir()))
+                    .cloned()
+                    .collect();
+                let message = format_damaged_error(path, &damaged, &folders);
                 Err(RemoveError {
                     message,
                     damaged: Some(DamagedFiles {
                         folder: path.to_path_buf(),
                         files: damaged,
+                        folders,
                     }),
                 })
             }
@@ -1210,7 +1487,9 @@ pub(in crate::vault) fn remove_encryption_locked_skipping(
         forget_move(p, &path)?;
     }
     nothing_mounted_in(&root)?;
-    let retired = p.vault_dir.join(format!(".removed-{tag}-{}", unique()));
+    let kept = keep.try_exists().map_err(err)?;
+    let start = if kept { ".kept" } else { ".removed" };
+    let retired = p.vault_dir.join(format!("{start}-{tag}-{}", unique()));
     move_new(&root, &retired)?;
     let mut message = format!(
         "Encryption removed. Your current files are in {}.",
@@ -1225,12 +1504,19 @@ pub(in crate::vault) fn remove_encryption_locked_skipping(
             String::new()
         };
         message.push_str(&format!(
-            " Skipped {n} damaged unreadable file{}: {}{extra}.",
+            " Skipped {n} damaged unreadable {}{}: {}{extra}.",
+            if kept { "item" } else { "file" },
             if n == 1 { "" } else { "s" },
             preview.join(", ")
         ));
     }
-    if let Err(error) =
+    if kept {
+        sync_dir(&p.vault_dir)?;
+        message.push_str(&format!(
+            " A whole folder was left out, so its encrypted files are kept in {}, with the password they have now. Delete that when you don't need it.",
+            retired.display()
+        ));
+    } else if let Err(error) =
         sync_dir(&p.vault_dir).and_then(|_| remove_staged_tree(&retired).map_err(err))
     {
         message.push_str(&format!(

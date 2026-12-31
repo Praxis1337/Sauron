@@ -265,3 +265,149 @@ fn a_note_that_couldnt_be_saved_still_waits_for_a_stop() {
     assert!(text.contains("typed"), "{text:?}");
     fs::remove_dir_all(home).unwrap();
 }
+
+/// A new task with words in it, but no title.
+fn untitled_card(app: &mut App) {
+    let _ = app.update(Msg::Tab(Tab::Focus));
+    flow(app, F::CreateTask(None));
+    flow(app, F::TaskDescription("Milk and bread".into()));
+    flow(app, F::TaskNewStep("Go to the shop".into()));
+    flow(app, F::TaskAddStep);
+}
+
+#[test]
+fn words_typed_under_a_new_task_without_a_title_are_never_dropped() {
+    type Door = (&'static str, fn(&mut App));
+    let doors: [Door; 6] = [
+        ("new", |app| flow(app, F::CreateTask(None))),
+        ("card", |app| {
+            let id = app
+                .focus
+                .tasks
+                .iter()
+                .find(|t| t.title == "Read")
+                .unwrap()
+                .id;
+            flow(app, F::CardPress(id));
+            flow(app, F::CardRelease);
+        }),
+        ("esc", |app| {
+            let _ = app.update(Msg::Close);
+        }),
+        ("panel", |app| flow(app, F::CloseTaskEditor)),
+        // Saved meanwhile, as an update's restart or a logout does.
+        ("saved", |_| ()),
+        ("quit", |app| {
+            let _ = app.update(Msg::Quit);
+        }),
+    ];
+    for (door, go) in doors {
+        let (mut app, home) = calm_app(&format!("untitled-{door}"));
+        let dir = app.focus.dir.clone();
+        write_note(&dir, "Tasks.md", "- [ ] Read\n");
+        app.focus_load();
+        untitled_card(&mut app);
+        go(&mut app);
+        second_later(&mut app);
+        let file = std::fs::read_to_string(dir.join("Tasks.md")).unwrap();
+        assert!(file.contains("- [ ] Milk and bread\n"), "{door}: {file}");
+        assert!(file.contains("Go to the shop"), "{door}: {file}");
+        assert_eq!(file.matches("- [ ] Milk").count(), 1, "{door}: {file}");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[test]
+fn a_new_task_outlives_a_change_made_in_another_app() {
+    for typed in [true, false] {
+        let (mut app, home) = calm_app(&format!("untitled-outside-{typed}"));
+        let dir = app.focus.dir.clone();
+        write_note(&dir, "Tasks.md", "- [ ] Read\n");
+        app.focus_load();
+        if typed {
+            untitled_card(&mut app);
+            second_later(&mut app);
+        } else {
+            let _ = app.update(Msg::Tab(Tab::Focus));
+            flow(&mut app, F::CreateTask(None));
+            second_later(&mut app);
+        }
+        let now = std::fs::read_to_string(dir.join("Tasks.md")).unwrap();
+        write_outside(&dir, "Tasks.md", &format!("{now}- [ ] From Obsidian\n"));
+        second_later(&mut app);
+        let titles: Vec<&str> = app.focus.tasks.iter().map(|t| t.title.as_str()).collect();
+        assert!(titles.contains(&"From Obsidian"), "{titles:?}");
+        let new = if typed { "Milk and bread" } else { "" };
+        assert_eq!(
+            titles.iter().filter(|t| **t == new).count(),
+            1,
+            "{titles:?}"
+        );
+        assert!(app.focus.task_editor.is_some());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[test]
+fn closing_waits_once_for_words_that_cannot_be_saved() {
+    use crate::app::update::updates::Restart;
+    use std::os::unix::fs::PermissionsExt;
+    let (mut app, home) = calm_app("quit-unsaved");
+    let dir = app.focus.dir.clone();
+    write_note(&dir, "One.md", "original");
+    app.focus_load();
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let one = app
+        .focus
+        .notes
+        .iter()
+        .position(|n| n.name == "One")
+        .unwrap();
+    flow(&mut app, F::Note(one));
+
+    paste(&mut app, "typed ");
+    let allow = |mode| {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o555);
+    second_later(&mut app);
+    // An update nobody asked for waits as long as that takes.
+    assert!(app.focus_unsaved());
+    let _ = app.update(Msg::Tab(Tab::Settings));
+    let _ = app.update(Msg::Quit);
+    assert_ne!(app.update_door.now(), Restart::Off);
+    assert_eq!(app.tab, Tab::Notes);
+    assert!(app.notice.contains("One.md") && app.notice.contains("Turn off again"));
+    let _ = app.update(Msg::Quit);
+    assert_eq!(app.update_door.now(), Restart::Off);
+    allow(0o755);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn conflict_copies_of_notes_saved_together_never_share_a_name() {
+    // So long that both names are cut to the same one for their copies.
+    let long = "n".repeat(230);
+    let names: Vec<String> = (0..9).map(|i| format!("{long}{i}")).collect();
+    let files: Vec<String> = names.iter().map(|n| format!("{n}.md")).collect();
+    let all: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "as it was")).collect();
+    let (mut app, home) = super::pages::notes_app("copies-together", &all);
+    let dir = app.focus.dir.clone();
+    for file in &files {
+        std::fs::write(dir.join(file), "from elsewhere").unwrap();
+    }
+    for (i, n) in app.focus.notes.iter_mut().enumerate() {
+        n.text = format!("mine {i}");
+    }
+    app.focus.notes_dirty = Some(Instant::now());
+    assert!(!app.focus_save_notes());
+    let kept = sauron::focus::load_notes(&dir).unwrap();
+    let _ = std::fs::remove_dir_all(home);
+    let mut mine: Vec<String> = kept.into_iter().map(|n| n.text).collect();
+    mine.retain(|t| t.starts_with("mine"));
+    mine.sort();
+    assert_eq!(
+        mine,
+        (0..9).map(|i| format!("mine {i}")).collect::<Vec<_>>()
+    );
+}

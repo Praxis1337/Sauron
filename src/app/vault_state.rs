@@ -137,6 +137,7 @@ impl App {
             self.open_dirs = open;
             self.moved_open = state.moved_open;
         }
+        self.in_plain = state.in_plain;
         sauron::updates::unlocked_now(&self.open_dirs);
         if let Some(unfinished) = state.unfinished {
             self.unfinished = unfinished;
@@ -165,6 +166,16 @@ impl App {
     /// moved away isn't at its path.
     pub(crate) fn shows_open(&self, dir: &Path) -> bool {
         self.open_dirs.contains(dir) || self.moved_open.contains(dir)
+    }
+    /// Why the files of any of `folders` can be read though none is open:
+    /// they aren't locked.
+    pub(crate) fn plain_in(&self, folders: &[PathBuf]) -> Option<vault::Plain> {
+        folders.iter().find_map(|f| self.in_plain.get(f).copied())
+    }
+    /// "1 not encrypted", while a folder of the vault is in plain sight.
+    pub(super) fn vault_plain_label(&self) -> Option<String> {
+        let n = self.in_plain.len();
+        (n > 0).then(|| format!("{n} not encrypted"))
     }
     /// True when at least one encrypted folder exists (locked or unlocked),
     /// or when the vault state could not be read.
@@ -278,19 +289,50 @@ impl App {
             .map(|b| browser_title(b).to_string())
             .unwrap_or_else(|| path_label(path))
     }
+    /// Away from the window: the desktop's keyring can take a while.
     #[cfg(not(test))]
-    pub(super) fn forget_face_after_password_change(&self) -> Result<(), String> {
-        vault::face::forget_after_password_change(&self.p)
+    pub(super) fn forget_face_after_password_change(&mut self) -> Task<Msg> {
+        // Settings looks whether it's on only once this is done.
+        self.face_reading = true;
+        let p = self.p.clone();
+        Task::perform(
+            super::off_runtime_result("forget the face password", move || {
+                vault::face::forget_after_password_change(&p)
+            }),
+            Msg::FacePasswordForgotten,
+        )
     }
     #[cfg(test)]
-    pub(super) fn forget_face_after_password_change(&self) -> Result<(), String> {
-        self.face_forget_override.clone().unwrap_or(Ok(()))
+    pub(super) fn forget_face_after_password_change(&mut self) -> Task<Msg> {
+        let done = self.face_forget_override.clone().unwrap_or(Ok(()));
+        self.update(Msg::FacePasswordForgotten(done))
+    }
+    /// After a job on `folders`: something saved meanwhile (the window's
+    /// size, say) wrote the ones it was done with back in the list.
+    pub(super) fn unlist_unencrypted(&mut self, folders: &[PathBuf]) {
+        let listed = self.c.encrypt_dirs.len();
+        let p = &self.p;
+        let done = |dir: &PathBuf| folders.contains(dir) && !vault::managed(p, dir);
+        self.c.encrypt_dirs.retain(|dir| !done(dir));
+        if self.c.encrypt_dirs.len() != listed {
+            self.save();
+        }
     }
     /// True when an active Share receive or outgoing send is using any folder in `folders`.
     pub(super) fn share_transfer_uses(&self, folders: &[PathBuf]) -> bool {
-        if self.share.has_active_receive() && self.share_uses_vault() {
-            let save_dir = self.share_effective_save_dir();
-            if folders.iter().any(|f| save_dir.starts_with(f)) {
+        // Where each one goes was settled when it was accepted.
+        let receiving = self.share.transfers.iter().filter(|t| {
+            use sauron::share::{TransferDirection, TransferState};
+            t.direction == TransferDirection::Receive
+                && matches!(
+                    t.state,
+                    TransferState::Connecting | TransferState::Active { .. }
+                )
+        });
+        for t in receiving {
+            let into = self.share.receiving_into.get(&t.id).cloned();
+            let into = into.unwrap_or_else(|| self.share_effective_save_dir());
+            if folders.iter().any(|f| into.starts_with(f)) {
                 return true;
             }
         }
@@ -420,6 +462,7 @@ fn read_vault(p: &sauron::config::AppPaths, dirs: &[PathBuf], heal: bool) -> Vau
         phone: vault::phone::enrolled(p),
         open_dirs: vault::unlocked_dirs(p).ok(),
         moved_open: moved_open(p),
+        in_plain: vault::in_plain_sight(p),
         backups: dirs
             .iter()
             .filter_map(|dir| vault::retained_backup(p, dir).map(|b| (dir.clone(), b)))

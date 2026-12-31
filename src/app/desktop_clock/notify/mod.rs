@@ -205,7 +205,21 @@ pub fn take_in(
     }
 }
 
+#[cfg(test)]
 impl Notice {
+    /// This one, updating the one with key `old`.
+    pub fn updating(mut self, old: u64) -> Self {
+        self.replaces = Some(old);
+        self
+    }
+}
+
+impl Notice {
+    /// Whether this is `old` as its app updated it.
+    pub fn updates(&self, old: &Notice) -> bool {
+        self.replaces == Some(old.key)
+    }
+
     /// The colours of its light, its own first: its picture's, else its
     /// tile's and two beside that.
     pub fn tones(&self) -> [[u8; 3]; 3] {

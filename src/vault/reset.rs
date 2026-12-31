@@ -169,6 +169,7 @@ fn erase_with(p: &AppPaths, mounts: impl FnOnce() -> Result<Vec<(PathBuf, String
                 overlay::guard(&path, false)?;
             }
         }
+        overlay::undo_moves(p)?;
         // Move the whole store aside first, so an interruption never leaves a half-deleted vault.
         move_new(vault, &doomed)
     };

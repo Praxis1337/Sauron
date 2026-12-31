@@ -35,10 +35,11 @@ mod reset;
 mod space;
 mod stale_temps;
 pub use overlay::{
-    change_password, clear_locked_folder, delete_backup, heal_missing, in_use, in_use_in,
-    lock_folder, managed, occupied_entries, occupied_path, open_elsewhere, orphaned, removal_paths,
-    remove_encryption, retained_backup, seal_left_open, surely_locked, unfinished_moves,
-    unlocked_dirs, DamagedFiles, RemoveError, Unfinished, OCCUPIED, STILL_OPEN,
+    change_password, clear_locked_folder, delete_backup, folders_and_files, heal_missing,
+    in_plain_sight, in_use, in_use_in, lock_folder, managed, occupied_entries, occupied_path,
+    open_elsewhere, orphaned, removal_paths, remove_encryption, retained_backup, seal_left_open,
+    surely_locked, unfinished_moves, unlocked_dirs, DamagedFiles, Plain, RemoveError, Unfinished,
+    OCCUPIED, STILL_OPEN,
 };
 pub use stale_temps::remove_stale_data_temps;
 
@@ -108,34 +109,36 @@ const RISKY_APP_DIRS: &[&str] = &[
     ".npm",
 ];
 
-fn unescape_mountinfo(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+fn unescape_mountinfo(raw: &str) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    // In bytes: a letter with an accent is more than one.
+    let mut out = Vec::with_capacity(raw.len());
     let bytes = raw.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'\\' && i + 3 < bytes.len() {
-            let oct = &raw[i + 1..i + 4];
+            let oct = std::str::from_utf8(&bytes[i + 1..i + 4]).unwrap_or_default();
             if let Ok(val) = u8::from_str_radix(oct, 8) {
-                out.push(val as char);
+                out.push(val);
                 i += 4;
                 continue;
             }
         }
-        out.push(bytes[i] as char);
+        out.push(bytes[i]);
         i += 1;
     }
-    out
+    std::ffi::OsString::from_vec(out).into()
 }
 
 /// Returns the first active mount point inside `home` that overlaps `path`
 /// (equal to, inside, or a child of `path`).
 pub(crate) fn overlaps_active_mount(home: &Path, path: &Path, mountinfo: &str) -> Option<PathBuf> {
     for line in mountinfo.lines() {
-        let mut fields = line.split_whitespace();
+        let mut fields = line.split_ascii_whitespace();
         let Some(target_raw) = fields.nth(4) else {
             continue;
         };
-        let target = PathBuf::from(unescape_mountinfo(target_raw));
+        let target = unescape_mountinfo(target_raw);
         // Ignore mounts outside `$HOME` (such as `/` or `$HOME` itself on NFS).
         if !target.starts_with(home) || target == home {
             continue;
@@ -1091,7 +1094,9 @@ pub fn at_work(p: &AppPaths) -> bool {
     p.vault_dir.is_dir() && operation_lock_now(p).is_none()
 }
 
-pub use backup::{reminder as backup_reminder, Plan as SpacePlan, NO_BACKUP, NO_SPACE};
+pub use backup::{
+    clear_cut_short, reminder as backup_reminder, Plan as SpacePlan, NO_BACKUP, NO_SPACE,
+};
 
 /// Open folders again whose encrypted data was deleted ([`orphaned`]), so
 /// they work as new ones. Nothing is deleted and nothing can be recovered:
@@ -1524,6 +1529,14 @@ mod safety_tests {
         assert_eq!(
             overlaps_active_mount(home, Path::new("/home/student/Notes"), mountinfo),
             None
+        );
+        // An accent, and a space as the kernel writes it.
+        let far =
+            "122 45 0:52 / /home/student/\u{c9}cole\\040\u{e0}\u{a0}moi rw - fuse.sshfs far rw\n";
+        let point = Path::new("/home/student/\u{c9}cole \u{e0}\u{a0}moi");
+        assert_eq!(
+            overlaps_active_mount(home, &point.join("projet"), far),
+            Some(point.to_owned())
         );
     }
 

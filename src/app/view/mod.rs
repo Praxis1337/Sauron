@@ -129,6 +129,11 @@ pub(super) fn page_scroll() -> iced::widget::Id {
     iced::widget::Id::new("page")
 }
 
+/// The scroller of a Settings section: another one opens at its top.
+pub(super) fn settings_scroll() -> iced::widget::Id {
+    iced::widget::Id::new("settings")
+}
+
 impl App {
     pub(super) fn k(&self) -> Colors {
         Colors::new(self.appearance())
@@ -310,24 +315,18 @@ impl App {
         }
         base = base.push(self.said_bar(k));
         let base: El = base.into();
-        let page = match &self.modal {
-            Some(m) => Element::new(Layers {
-                base,
-                dialog: self.sheet(k, m),
-            }),
+        let dialog = match &self.modal {
+            Some(m) => Some(self.sheet(k, m)),
             // Unlocked with a face: its sheet is on its way out.
             None => match &self.face_done {
-                Some(leaving) => Element::new(Layers {
-                    base,
-                    dialog: self.face_leaving(k, leaving),
-                }),
+                Some(leaving) => Some(self.face_leaving(k, leaving)),
                 // Answered: its question is on its way out.
-                None => match self.ask_leaving(k) {
-                    Some(dialog) => Element::new(Layers { base, dialog }),
-                    None => base,
-                },
+                None => self.ask_leaving(k),
             },
         };
+        // The same widgets with a popup or without: the page keeps where it
+        // was scrolled, and the field with the cursor.
+        let page = Element::new(Layers { base, dialog });
         match &self.welcome {
             // What's new arrives over the page it opens on.
             Some(w)
@@ -337,7 +336,7 @@ impl App {
             {
                 Element::new(Layers {
                     base: page,
-                    dialog: iced::widget::opaque(self.welcome_view(w)),
+                    dialog: Some(iced::widget::opaque(self.welcome_view(w))),
                 })
             }
             // Arriving: only the welcome screen, so the see-through window
@@ -346,10 +345,10 @@ impl App {
             // Leaving: it blurs out over the app, which can't be clicked yet.
             Some(w) => Element::new(Layers {
                 base: page,
-                dialog: iced::widget::opaque(match &w.snapshot {
+                dialog: Some(iced::widget::opaque(match &w.snapshot {
                     Some(shot) => self.welcome_blur(w, shot),
                     None => self.welcome_view(w),
-                }),
+                })),
             }),
             None => page,
         }
@@ -465,6 +464,7 @@ impl App {
                 .width(Length::Fill)
                 .padding(pad(14., 22., 14., 22.)),
         )
+        .id(settings_scroll())
         .height(Length::Fill)
         .direction(slim())
         .style(rail(k));

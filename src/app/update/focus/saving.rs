@@ -2,7 +2,7 @@
 //! over a version another app wrote meanwhile, and what still waits, shared
 //! with the shutdown hook (`unsaved.rs`).
 
-use super::{edits_saved_in, read_only_note_error, record_disk_folder, TASKS_PAUSED};
+use super::{edits_saved_in, first_words, read_only_note_error, record_disk_folder, TASKS_PAUSED};
 use crate::app::{focus::FocusUi, App};
 use sauron::focus::{self as files, Note, TasksDoc};
 use std::{
@@ -75,7 +75,7 @@ impl App {
     /// the other version, and the edits go to a conflict copy beside it.
     /// `false` when anything didn't save as it was, so a rename, move or
     /// delete waiting on this stops (the user sees why).
-    pub(super) fn focus_save_notes(&mut self) -> bool {
+    pub(in crate::app) fn focus_save_notes(&mut self) -> bool {
         let f = &mut self.focus;
         let mut err: Option<String> = None;
         let mut copies: Vec<(String, String)> = Vec::new();
@@ -85,6 +85,7 @@ impl App {
         }
         // What still isn't saved is put back below.
         waiting.keep_only(|file| file == files::TASKS_FILE);
+        let mut due: Vec<&mut Note> = Vec::new();
         for n in f.notes.iter_mut() {
             if n.read_only {
                 if !n.text.is_empty() {
@@ -93,10 +94,24 @@ impl App {
                 continue;
             }
             // An untouched note may have been edited or deleted externally.
-            if !note_unsaved(n) {
-                continue;
+            if note_unsaved(n) {
+                due.push(n);
             }
-            match save_note(n, &f.dir, &mut f.disk_folders) {
+        }
+        // A rename can change the links in dozens of notes. Those that need
+        // a conflict copy get it below, one by one.
+        let dir = &f.dir;
+        let wrote = files::several_at_once(due, |n| {
+            let wrote = n.revision.save_in_place(dir, &n.file(), &n.text);
+            (n, wrote)
+        });
+        for (n, wrote) in wrote {
+            let saved = match wrote {
+                Ok(Some(stamp)) => Ok(files::Saved::Written(stamp)),
+                Ok(None) => n.revision.save(dir, &n.file(), &n.text),
+                Err(e) => Err(e),
+            };
+            match saved_note(n, saved, &mut f.disk_folders) {
                 Ok(files::Saved::Written(_)) => {}
                 Ok(files::Saved::Conflict { copy }) => copies.push((n.file(), copy)),
                 Err(why) => {
@@ -180,6 +195,19 @@ impl App {
         }
     }
 
+    /// Whether edits wait to be saved: for a moment after typing, or for as
+    /// long as saving them fails.
+    pub(in crate::app) fn focus_unsaved(&self) -> bool {
+        let f = &self.focus;
+        f.notes_dirty.is_some() || f.tasks_dirty.is_some() && !self.tasks_paused()
+    }
+
+    /// Saves what waits; `Some` says why when it couldn't be.
+    pub(in crate::app) fn focus_cannot_save(&mut self) -> Option<String> {
+        self.focus_flush_now();
+        self.focus_unsaved().then(|| self.focus.error.clone())
+    }
+
     /// Writes Focus edits still waiting out their 700 ms pause, so quitting
     /// or restarting right after typing loses nothing.
     pub(in crate::app) fn focus_flush_now(&mut self) {
@@ -187,6 +215,7 @@ impl App {
             return;
         }
         self.focus_end_naming();
+        self.focus_end_folder_rename();
         self.flush_pending_subtask();
         let waiting = self.focus.tasks_dirty.is_some() || !self.focus.unsaved_time.is_empty();
         if self.tasks_paused() {
@@ -213,10 +242,17 @@ pub(super) fn save_note(
     dir: &Path,
     disk_folders: &mut Vec<String>,
 ) -> Result<files::Saved, String> {
-    let saved = n
-        .revision
-        .save(dir, &n.file(), &n.text)
-        .map_err(|e| format!("Couldn't save {}: {e}", n.file()))?;
+    let saved = n.revision.save(dir, &n.file(), &n.text);
+    saved_note(n, saved, disk_folders)
+}
+
+/// Takes in how writing `n` went.
+fn saved_note(
+    n: &mut Note,
+    saved: std::io::Result<files::Saved>,
+    disk_folders: &mut Vec<String>,
+) -> Result<files::Saved, String> {
+    let saved = saved.map_err(|e| format!("Couldn't save {}: {e}", n.file()))?;
     match &saved {
         files::Saved::Written(m) => {
             n.modified = *m;
@@ -230,8 +266,14 @@ pub(super) fn save_note(
 
 /// What `Tasks.md` is to hold now.
 fn tasks_text(f: &FocusUi) -> String {
+    let mut tasks = f.tasks.clone();
+    // A new card can have words before it has a title: they're saved under
+    // the first of them, as a task needs a name in the file.
+    for t in tasks.iter_mut().filter(|t| t.title.is_empty()) {
+        t.title = first_words(t).unwrap_or_default();
+    }
     files::format_tasks_doc(&TasksDoc {
-        tasks: f.tasks.clone(),
+        tasks,
         lists: f.custom_lists.clone(),
         archive: f.archive.clone(),
         own: f.own_text.clone(),

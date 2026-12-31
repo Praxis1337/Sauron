@@ -17,7 +17,6 @@ pub(super) use days::SavedDays;
 use helper::{fetch, first_sign_in, first_sign_in_left, load_summary, WEBKIT_DIR};
 pub(super) use hours::{counted_on_as_of, Hours};
 use iced::Task;
-#[cfg(test)]
 pub use report::Day;
 pub use report::{Report, TodayRow};
 pub use status::{Command, Failure, Status, View};
@@ -638,5 +637,124 @@ mod tests {
         assert!(app.attendo.last_attempt.is_some());
         drop(app);
         fs::remove_dir_all(home).unwrap();
+    }
+
+    /// An app on Log time, Attendo not linked yet, and its private folder.
+    fn linked_app(name: &str) -> (App, std::path::PathBuf, std::path::PathBuf) {
+        use sauron::{
+            cli::Tab,
+            config::{AppPaths, Config},
+        };
+        let home = std::env::temp_dir().join(format!("sauron-{name}-{}", std::process::id()));
+        let paths = AppPaths::from_home(home.clone());
+        let folder = paths.data_dir.join(WEBKIT_DIR);
+        let config = Config {
+            week_start: 0,
+            logtime_setup_seen: true,
+            ..Default::default()
+        };
+        let (mut app, _) = App::new((paths, config, Tab::LogTime));
+        app.welcome = None;
+        app.modal = None;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)
+            .unwrap();
+        (app, home, folder)
+    }
+
+    /// The clock: `secs` tracked here today, on `date` at `hour`:`min`.
+    fn at_the_time(app: &mut App, date: &str, (hour, min): (u32, u32), secs: u64) {
+        use chrono::{Datelike, TimeZone};
+        let date: chrono::NaiveDate = date.parse().unwrap();
+        let at = date.and_hms_opt(hour, min, 30).unwrap();
+        let now = Local.from_local_datetime(&at).earliest().unwrap();
+        let snap = &mut app.logtime.snap;
+        snap.as_of = now.timestamp();
+        snap.today_weekday = date.weekday().num_days_from_monday() as u8;
+        snap.today_secs = secs;
+        snap.trailing_7_days[0] = (secs, true);
+        snap.timelines[0].active_secs = secs;
+        snap.timelines[0].gross_secs = secs;
+    }
+
+    #[test]
+    fn a_period_past_168_hours_is_read() {
+        // profile.py's summary of 20 days of 8 h 30 m, 5 of them counted.
+        let (mut app, home, folder) = linked_app("long");
+        at_the_time(&mut app, "2026-12-13", (12, 0), 3600);
+        let text = "2026-11-20 2026-12-15 612000 108000 144000 3600 0 5 30600 30600 30600 30600 30600 0 0 - ?\n2026-12-13";
+        let reply = accept_summary(&folder, text, None);
+        let read = reply.is_ok();
+        // What profile.py sends today for that same page.
+        let sent = "2026-11-20 2026-12-12 0 108000 144000 3600 0 0 0 0 0 0 0 0 0 - ?\n2026-12-13";
+        let made_up = accept_summary(&folder, sent, None);
+        let _ = app.update(Msg::AttendoResult(made_up));
+        if read {
+            let _ = app.update(Msg::AttendoResult(reply));
+            assert_eq!(app.log_time_hours().week.total_secs, 612_000 + 3600);
+        }
+        drop(app);
+        fs::remove_dir_all(home).unwrap();
+        assert!(read);
+    }
+
+    #[test]
+    fn what_a_reading_across_midnight_does_to_the_new_day() {
+        let (mut app, home, folder) = linked_app("midnight");
+        // Read a moment after midnight: 5 s in the new day, 21 h before it.
+        at_the_time(&mut app, "2026-12-31", (0, 0), 5);
+        let rows = "2026-12-31\n2026-12-30 28800 1 ? ? —\n2026-12-29 25200 1 ? ? —\n2026-12-28 21600 1 ? ? —";
+        let head = |today: &str| {
+            format!("2026-12-28 2027-01-04 75600 108000 -1 {today} 0 3 21600 25200 28800 0 0 0 0 - ?\n{rows}")
+        };
+        let mut said = Vec::new();
+        // As profile.py says it now, and with the day not known.
+        for today in ["28800", "-1"] {
+            let reply = accept_summary(&folder, &head(today), None);
+            let _ = app.update(Msg::AttendoResult(reply));
+            let hours = app.log_time_hours();
+            said.push((today, hours.days[0], hours.week.total_secs));
+        }
+        drop(app);
+        fs::remove_dir_all(home).unwrap();
+        assert_eq!(said[1], ("-1", 5, 75_605));
+    }
+
+    #[test]
+    fn yesterday_counted_by_the_last_report_is_not_no_report() {
+        use crate::app::view::ask::Part;
+        let (mut app, home, folder) = linked_app("yesterday");
+        // Read on the 13th, whose own row Attendo had out already.
+        at_the_time(&mut app, "2026-12-13", (22, 0), 3 * 3600);
+        let text = "2026-12-11 2026-12-17 36000 108000 115200 10800 0 3 14400 10800 10800 0 0 0 0 10800 1\n2026-12-13\n2026-12-12 10800 1 ? ? —\n2026-12-11 14400 1 ? ? —";
+        let reply = accept_summary(&folder, text, None);
+        let _ = app.update(Msg::AttendoResult(reply));
+        // Midnight passes; no newer reading.
+        at_the_time(&mut app, "2026-12-14", (0, 5), 300);
+        let open = |index| Msg::LogTimeHistory {
+            previous: false,
+            index,
+        };
+        let _ = app.update(open(None));
+        let q = app.question().unwrap();
+        let rows: Vec<_> = q
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                Part::Days(rows) => Some(rows),
+                _ => None,
+            })
+            .flatten()
+            .map(|r| (r.name.clone(), r.time.clone(), r.status))
+            .collect();
+        let _ = app.update(open(Some(0)));
+        let day = app.question().unwrap();
+        drop(app);
+        fs::remove_dir_all(home).unwrap();
+        assert_eq!(q.title, "3 of 7 days counted");
+        assert_eq!((rows[0].1.as_str(), rows[0].2), ("3h 00m", "Counted"));
+        assert_eq!(day.detail, "Attendo counted 3h 00m.");
     }
 }

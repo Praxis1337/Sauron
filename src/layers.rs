@@ -1,35 +1,46 @@
 use iced::{
     advanced::{
-        layout, mouse, renderer,
-        widget::{Operation, Tree},
+        layout, mouse, overlay, renderer,
+        widget::{tree, Operation, Tree},
         Clipboard, Layout, Shell, Widget,
     },
-    window, Element, Event, Length, Rectangle, Renderer, Size, Theme,
+    touch, window, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
 };
 
-/// A full-window dialog owns pointer, keyboard, and focus events while visible.
+/// A page, and the full-window dialog over it when there is one, which owns
+/// pointer, keyboard, and focus events while visible. The page is the first
+/// child either way, so it keeps its state as a dialog comes and goes.
 pub struct Layers<'a, M> {
     pub base: Element<'a, M>,
-    pub dialog: Element<'a, M>,
+    pub dialog: Option<Element<'a, M>>,
 }
+
+/// Its own state tag: never taken for another widget with the same children.
+struct LayersTag;
+
 impl<'a, M: 'a> Widget<M, Theme, Renderer> for Layers<'a, M> {
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fill)
     }
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<LayersTag>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(LayersTag)
+    }
     fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.base), Tree::new(&self.dialog)]
+        let layers = std::iter::once(&self.base).chain(&self.dialog);
+        layers.map(Tree::new).collect()
     }
     fn diff(&self, t: &mut Tree) {
-        t.diff_children(&[&self.base, &self.dialog]);
+        let layers: Vec<_> = std::iter::once(&self.base).chain(&self.dialog).collect();
+        t.diff_children(&layers);
     }
     fn layout(&mut self, t: &mut Tree, r: &Renderer, l: &layout::Limits) -> layout::Node {
-        layout::Node::with_children(
-            l.max(),
-            vec![
-                self.base.as_widget_mut().layout(&mut t.children[0], r, l),
-                self.dialog.as_widget_mut().layout(&mut t.children[1], r, l),
-            ],
-        )
+        let layers = std::iter::once(&mut self.base).chain(&mut self.dialog);
+        let nodes = layers.zip(&mut t.children);
+        let nodes = nodes.map(|(layer, t)| layer.as_widget_mut().layout(t, r, l));
+        layout::Node::with_children(l.max(), nodes.collect())
     }
     fn draw(
         &self,
@@ -42,19 +53,20 @@ impl<'a, M: 'a> Widget<M, Theme, Renderer> for Layers<'a, M> {
         v: &Rectangle,
     ) {
         let mut kids = l.children();
-        self.base.as_widget().draw(
-            &t.children[0],
-            r,
-            th,
-            s,
-            kids.next().unwrap(),
-            mouse::Cursor::Unavailable,
-            v,
-        );
+        let base = kids.next().unwrap();
+        let behind = match self.dialog {
+            Some(_) => mouse::Cursor::Unavailable,
+            None => c,
+        };
+        let page = self.base.as_widget();
+        page.draw(&t.children[0], r, th, s, base, behind, v);
+        let Some(front) = &self.dialog else {
+            return;
+        };
         // Its own layer, so it's drawn after everything in the base.
         let dialog = kids.next().unwrap();
         iced::advanced::Renderer::with_layer(r, dialog.bounds(), |r| {
-            self.dialog
+            front
                 .as_widget()
                 .draw(&t.children[1], r, th, s, dialog, c, v);
         });
@@ -70,15 +82,20 @@ impl<'a, M: 'a> Widget<M, Theme, Renderer> for Layers<'a, M> {
         s: &mut Shell<'_, M>,
         v: &Rectangle,
     ) {
+        let page = self.base.as_widget_mut();
+        let at = l.children().next().unwrap();
+        let Some(dialog) = &mut self.dialog else {
+            return page.update(&mut t.children[0], e, at, c, r, b, s, v);
+        };
         // Only the dialog hears events; the window behind it is inert. But
         // buttons learn how to look when a frame starts: without that they'd
         // all look as if they can't be pressed.
         if matches!(e, Event::Window(window::Event::RedrawRequested(_))) {
             let mut unheard = Vec::new();
-            self.base.as_widget_mut().update(
+            page.update(
                 &mut t.children[0],
                 e,
-                l.children().next().unwrap(),
+                at,
                 mouse::Cursor::Unavailable,
                 r,
                 b,
@@ -86,7 +103,21 @@ impl<'a, M: 'a> Widget<M, Theme, Renderer> for Layers<'a, M> {
                 v,
             );
         }
-        self.dialog.as_widget_mut().update(
+        // Nor may a slider or a scrollbar held when it came stay held: they
+        // hear the button go up, with the pointer nowhere.
+        // And a field left in the middle of Ctrl+V would go on taking letters
+        // for shortcuts.
+        let let_go = matches!(
+            e,
+            Event::Mouse(mouse::Event::ButtonReleased(_))
+                | Event::Keyboard(iced::keyboard::Event::ModifiersChanged(_))
+                | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. })
+        );
+        if let_go {
+            let away = mouse::Cursor::Unavailable;
+            page.update(&mut t.children[0], e, at, away, r, b, s, v);
+        }
+        dialog.as_widget_mut().update(
             &mut t.children[1],
             e,
             l.children().nth(1).unwrap(),
@@ -98,9 +129,17 @@ impl<'a, M: 'a> Widget<M, Theme, Renderer> for Layers<'a, M> {
         )
     }
     fn operate(&mut self, t: &mut Tree, l: Layout, r: &Renderer, o: &mut dyn Operation) {
-        self.dialog
+        let mut kids = l.children();
+        let (page, at) = (self.base.as_widget_mut(), kids.next().unwrap());
+        let Some(dialog) = &mut self.dialog else {
+            return page.operate(&mut t.children[0], at, r, o);
+        };
+        // Another page may come behind it, to be shown from its top.
+        page.operate(&mut t.children[0], at, r, &mut ScrollOnly(o));
+        let front = kids.next().unwrap();
+        dialog
             .as_widget_mut()
-            .operate(&mut t.children[1], l.children().nth(1).unwrap(), r, o)
+            .operate(&mut t.children[1], front, r, o);
     }
     fn mouse_interaction(
         &self,
@@ -110,13 +149,46 @@ impl<'a, M: 'a> Widget<M, Theme, Renderer> for Layers<'a, M> {
         v: &Rectangle,
         r: &Renderer,
     ) -> mouse::Interaction {
-        self.dialog.as_widget().mouse_interaction(
-            &t.children[1],
-            l.children().nth(1).unwrap(),
-            c,
-            v,
-            r,
-        )
+        let layers = std::iter::once(&self.base).chain(&self.dialog);
+        let front = layers.zip(&t.children).zip(l.children()).last();
+        front.map_or(mouse::Interaction::default(), |((layer, t), l)| {
+            layer.as_widget().mouse_interaction(t, l, c, v, r)
+        })
+    }
+    fn overlay<'b>(
+        &'b mut self,
+        t: &'b mut Tree,
+        l: Layout<'b>,
+        r: &Renderer,
+        v: &Rectangle,
+        tr: Vector,
+    ) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
+        // A dialog never had one.
+        if self.dialog.is_some() {
+            return None;
+        }
+        let at = l.children().next()?;
+        let page = self.base.as_widget_mut();
+        page.overlay(t.children.first_mut()?, at, r, v, tr)
+    }
+}
+
+/// Lets an operation reach what scrolls, and nothing else.
+struct ScrollOnly<'a>(&'a mut dyn Operation);
+
+impl Operation for ScrollOnly<'_> {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::advanced::widget::Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        translation: Vector,
+        state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        self.0.scrollable(id, bounds, content, translation, state);
     }
 }
 

@@ -1552,3 +1552,456 @@ fn a_resumed_transfer_may_wait_longer_the_more_was_received() {
         minute + Duration::from_secs(30 * 60)
     );
 }
+
+fn fresh_root(name: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+type Heard = mpsc::UnboundedReceiver<ShareEvent>;
+
+/// The real receiver, accepting at once into `into`.
+fn real_receive(
+    listener: TcpListener,
+    into: std::path::PathBuf,
+    cancel: Arc<AtomicBool>,
+    accept_after: Duration,
+) -> (tokio::task::JoinHandle<()>, Heard) {
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        transfer::run_receiver(
+            2,
+            peer.ip(),
+            false,
+            stream,
+            "519283".into(),
+            cancel,
+            || panic!("unexpected bad code"),
+            || {},
+            move |_id, dec_tx| {
+                tokio::spawn(async move {
+                    tokio::time::sleep(accept_after).await;
+                    let _ = dec_tx.send(transfer::OfferDecision::Accept {
+                        save_dir: into,
+                        require_gocryptfs: false,
+                    });
+                });
+                true
+            },
+            ev_tx,
+        )
+        .await;
+    });
+    (task, ev_rx)
+}
+
+/// The real sender of `paths`.
+fn real_send(
+    paths: Vec<std::path::PathBuf>,
+    addr: SocketAddr,
+) -> (tokio::task::JoinHandle<()>, Arc<AtomicBool>, Heard) {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let send = tokio::spawn(transfer::run_sender(
+        1,
+        "c2r9p4".into(),
+        "c2r9p3".into(),
+        addr,
+        "519283".into(),
+        paths,
+        Arc::clone(&cancel),
+        ev_tx,
+    ));
+    (send, cancel, ev_rx)
+}
+
+/// What a side said last, and what the sender said it left out.
+fn last_said(events: &mut Heard) -> (Option<ShareEvent>, Vec<String>) {
+    let (mut last, mut left) = (None, Vec::new());
+    while let Ok(ev) = events.try_recv() {
+        if let ShareEvent::TransferStarted { left_out, .. } = &ev {
+            left = left_out.clone();
+        }
+        last = Some(ev);
+    }
+    (last, left)
+}
+
+/// `paths` sent for real over 127.0.0.1 into `into`.
+async fn sent_and_received(
+    paths: Vec<std::path::PathBuf>,
+    into: &Path,
+) -> (Option<ShareEvent>, Option<ShareEvent>, Vec<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let off = Arc::new(AtomicBool::new(false));
+    let (receive, mut received) = real_receive(listener, into.to_owned(), off, Duration::ZERO);
+    let (send, _, mut events) = real_send(paths, addr);
+    send.await.unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(12), receive).await;
+    let (sender, left) = last_said(&mut events);
+    (sender, last_said(&mut received).0, left)
+}
+
+async fn until_it_moves(received: &mut Heard) {
+    while let Some(ev) = received.recv().await {
+        if matches!(ev, ShareEvent::TransferProgress { done_bytes, .. } if done_bytes > 0) {
+            return;
+        }
+        if let ShareEvent::TransferFailed { error, .. } = ev {
+            panic!("ended before it moved: {error}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_receive_cancelled_reads_as_cancelled_to_the_sender() {
+    let mut ends = Vec::new();
+    for turn in 0..5 {
+        let root = fresh_root(&format!("recv-cancel-{turn}"));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (receive, mut received) =
+            real_receive(listener, root.join("dst"), stop.clone(), Duration::ZERO);
+        let (send, _cancel, mut events) = big_send(&root, addr);
+        until_it_moves(&mut received).await;
+        stop.store(true, Ordering::Relaxed);
+        send.await.unwrap();
+        receive.await.unwrap();
+        ends.push(last_said(&mut events).0);
+        let _ = fs::remove_dir_all(&root);
+    }
+    assert!(ends
+        .iter()
+        .all(|e| matches!(e, Some(ShareEvent::TransferCancelled { .. }))));
+}
+
+/// The receiving post can't write the second file any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_receive_that_fails_tells_the_sender_why() {
+    let root = fresh_root("recv-fatal");
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    for name in ["a.bin", "b.bin"] {
+        let f = fs::File::create(work.join(name)).unwrap();
+        f.set_len(96 << 20).unwrap();
+    }
+    let dst = root.join("dst");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let off = Arc::new(AtomicBool::new(false));
+    let (receive, mut received) = real_receive(listener, dst.clone(), off, Duration::ZERO);
+    let (send, _cancel, mut events) = real_send(vec![work], addr);
+    until_it_moves(&mut received).await;
+    let part = fs::read_dir(&dst).unwrap().next().unwrap().unwrap().path();
+    fs::set_permissions(part.join("work"), fs::Permissions::from_mode(0o500)).unwrap();
+    send.await.unwrap();
+    receive.await.unwrap();
+    let ours = last_said(&mut events).0;
+    if part.exists() {
+        fs::set_permissions(part.join("work"), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let _ = fs::remove_dir_all(&root);
+    assert!(
+        matches!(&ours, Some(ShareEvent::TransferFailed { error, .. }) if error.contains("Could not create file")),
+        "{ours:?}"
+    );
+}
+
+fn photos(root: &Path, n: usize) -> Vec<std::path::PathBuf> {
+    let dir = root.join("Pictures");
+    fs::create_dir(&dir).unwrap();
+    (0..n)
+        .map(|i| {
+            let file = dir.join(format!("{i:04}.jpg"));
+            fs::write(&file, b"x").unwrap();
+            file
+        })
+        .collect()
+}
+
+#[test]
+fn many_chosen_files_dont_each_keep_their_folder_open() {
+    let root = fresh_root("many-open");
+    let files = photos(&root, 200);
+    let kept = transfer::collect_entries(&files).unwrap();
+    assert_eq!(kept.files.len(), 200);
+    let dir = root.join("Pictures");
+    let open = fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|e| fs::read_link(e.ok()?.path()).ok())
+        .filter(|to| *to == dir)
+        .count();
+    drop(kept);
+    let _ = fs::remove_dir_all(&root);
+    assert!(open <= 3, "{open} times open");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_empty_folder_arrives_too() {
+    let root = fresh_root("empty-folder");
+    let work = root.join("work");
+    for dir in ["uploads", "deep/er/est", ".git/refs/tags"] {
+        fs::create_dir_all(work.join(dir)).unwrap();
+    }
+    fs::write(work.join("a.txt"), b"a").unwrap();
+    let dst = root.join("dst");
+    let (ours, theirs, left) = sent_and_received(vec![work], &dst).await;
+    let here: Vec<bool> = ["uploads", "deep/er/est", ".git/refs/tags", "a.txt"]
+        .iter()
+        .map(|name| dst.join("work").join(name).exists())
+        .collect();
+    let _ = fs::remove_dir_all(&root);
+    for said in [&ours, &theirs] {
+        assert!(
+            matches!(said, Some(ShareEvent::TransferDone { .. })),
+            "{said:?}"
+        );
+    }
+    assert_eq!(here, [true; 4]);
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// A post with an older Sauron ends the transfer at a frame it doesn't know.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_sauron_gets_no_empty_folder_and_the_sender_is_told() {
+    let root = fresh_root("empty-folder-old");
+    let work = root.join("work");
+    for dir in ["uploads", ".git/refs/tags"] {
+        fs::create_dir_all(work.join(dir)).unwrap();
+    }
+    fs::write(work.join("a.txt"), b"a").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (send, _cancel, mut events) = real_send(vec![work], addr);
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut post = crypto::EncryptedChannel::handshake_receiver(stream, "519283")
+        .await
+        .unwrap();
+    assert_eq!(post.recv_frame().await.unwrap().0, 0x01);
+    // It accepts with nothing more to say.
+    post.send_frame(0x02, &[]).await.unwrap();
+    post.flush().await.unwrap();
+    let mut kinds = Vec::new();
+    while kinds.last() != Some(&0x06) {
+        kinds.push(post.recv_frame().await.unwrap().0);
+    }
+    post.send_frame(0x07, &[]).await.unwrap();
+    post.flush().await.unwrap();
+    send.await.unwrap();
+    let mut told = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let ShareEvent::TransferLeftOut { names, .. } = event {
+            told.extend(names);
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(kinds, [0x04, 0x05, 0x06]);
+    assert_eq!(told, ["work/uploads"]);
+}
+
+/// On a drive that can't rename without replacing in one step.
+#[test]
+fn a_drive_without_safe_renames_still_never_replaces() {
+    let root = fresh_root("place");
+    for name in ["new.txt", "old.txt"] {
+        fs::write(root.join(name), name).unwrap();
+    }
+    for name in ["new", "old"] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("in"), name).unwrap();
+    }
+    let place = |from: &str, to: &str| transfer::place(&root.join(from), &root.join(to));
+    let taken = |r: std::io::Result<()>| r.unwrap_err().kind() == std::io::ErrorKind::AlreadyExists;
+    assert!(taken(place("new.txt", "old.txt")) && taken(place("new", "old")));
+    assert_eq!(fs::read(root.join("old.txt")).unwrap(), b"old.txt");
+    assert_eq!(fs::read(root.join("old/in")).unwrap(), b"old");
+    place("new.txt", "there.txt").unwrap();
+    place("new", "there").unwrap();
+    assert_eq!(fs::read(root.join("there.txt")).unwrap(), b"new.txt");
+    assert_eq!(fs::read(root.join("there/in")).unwrap(), b"new");
+    assert!(!root.join("new.txt").exists() && !root.join("new").exists());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_same_file_and_folder_sent_twice_are_numbered() {
+    let root = fresh_root("drive");
+    let dst = root.join("dst");
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join("a.txt"), b"a").unwrap();
+    let note = root.join("notes.txt");
+    fs::write(&note, b"mine").unwrap();
+    let mut failed = Vec::new();
+    for path in [&note, &note, &work, &work] {
+        let (_, theirs, _) = sent_and_received(vec![path.clone()], &dst).await;
+        if !matches!(theirs, Some(ShareEvent::TransferDone { .. })) {
+            failed.push(theirs);
+        }
+    }
+    let mut there: Vec<String> = fs::read_dir(&dst)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    there.sort();
+    let _ = fs::remove_dir_all(&root);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(there, ["notes (2).txt", "notes.txt", "work", "work (2)"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancel_works_while_connecting() {
+    let root = fresh_root("cancel-early");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (send, cancel, mut events) = big_send(&root, addr);
+    // Answers the call, then stays silent.
+    let (_stream, _) = listener.accept().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    cancel.store(true, Ordering::Relaxed);
+    let pressed = Instant::now();
+    send.await.unwrap();
+    let took = pressed.elapsed();
+    let last = last_said(&mut events).0;
+    let _ = fs::remove_dir_all(&root);
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert!(matches!(last, Some(ShareEvent::TransferCancelled { .. })));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_is_offered_after_cancel() {
+    let root = fresh_root("cancel-offer");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (send, cancel, _events) = big_send(&root, addr);
+    let (stream, _) = listener.accept().await.unwrap();
+    cancel.store(true, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    // The slow post answers now.
+    let shown = match crypto::EncryptedChannel::handshake_receiver(stream, "519283").await {
+        Ok(mut post) => post.recv_frame().await.ok(),
+        Err(_) => None,
+    };
+    send.await.unwrap();
+    let _ = fs::remove_dir_all(&root);
+    if let Some((kind, what)) = shown {
+        let what = String::from_utf8_lossy(&what).into_owned();
+        assert_ne!(kind, 0x01, "offered after Cancel: {what:?}");
+    }
+}
+
+#[test]
+fn two_files_of_one_name_keep_their_extension() {
+    let root = fresh_root("same-name");
+    let mut both = Vec::new();
+    for dir in ["a", "b"] {
+        fs::create_dir(root.join(dir)).unwrap();
+        fs::create_dir_all(root.join(dir).join("my.app")).unwrap();
+        fs::write(root.join(dir).join("my.app/x"), b"x").unwrap();
+        fs::write(root.join(dir).join("photo.jpg"), b"x").unwrap();
+        fs::write(root.join(dir).join(".bashrc"), b"x").unwrap();
+    }
+    for name in ["photo.jpg", ".bashrc", "my.app"] {
+        both.extend(["a", "b"].map(|dir| root.join(dir).join(name)));
+    }
+    let sent = transfer::collect_entries(&both).unwrap();
+    let names: Vec<_> = sent.files.iter().map(|f| f.rel_path.as_str()).collect();
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(
+        names,
+        [
+            "photo.jpg",
+            "photo (2).jpg",
+            ".bashrc",
+            ".bashrc (2)",
+            "my.app/x",
+            "my.app (2)/x"
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_of_empty_folders_goes_with_other_things() {
+    let root = fresh_root("empty-folder-beside");
+    fs::create_dir_all(root.join("project/uploads")).unwrap();
+    fs::write(root.join("photo.jpg"), b"photo").unwrap();
+    let dst = root.join("dst");
+    let chosen = vec![root.join("photo.jpg"), root.join("project")];
+    let (ours, theirs, left) = sent_and_received(chosen, &dst).await;
+    let here = dst.join("project/uploads").is_dir() && dst.join("photo.jpg").is_file();
+    let _ = fs::remove_dir_all(&root);
+    for said in [&ours, &theirs] {
+        assert!(
+            matches!(said, Some(ShareEvent::TransferDone { .. })),
+            "{said:?}"
+        );
+    }
+    assert!(here && left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn of_too_many_empty_folders_the_rest_is_left_out() {
+    let root = fresh_root("empty-folder-most");
+    let work = root.join("work");
+    let most = transfer::MAX_EMPTY_FOLDERS;
+    for n in 0..most + 5 {
+        fs::create_dir_all(work.join(format!("d{n}"))).unwrap();
+    }
+    fs::write(work.join("a.txt"), b"a").unwrap();
+    let staged = transfer::collect_entries(std::slice::from_ref(&work)).unwrap();
+    let _ = fs::remove_dir_all(&root);
+    let (sent, left) = (staged.empty_folders.len(), staged.left_out.len());
+    assert_eq!(sent + left, most + 5);
+    // The folder they are in counts too.
+    assert!(sent < most && sent > most - 5, "{sent}");
+}
+
+/// What a dropped try left there under the same name isn't part of this one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_what_was_offered_arrives_after_an_interrupted_try() {
+    let root = fresh_root("left-in-staging");
+    let work = root.join("work");
+    fs::create_dir_all(work.join("sub")).unwrap();
+    fs::write(work.join("sub/a.txt"), b"a").unwrap();
+    fs::write(work.join("b.txt"), b"b").unwrap();
+    let staged = transfer::collect_entries(std::slice::from_ref(&work)).unwrap();
+    let (name, files) = (&staged.display_name, &staged.files);
+    let dst = root.join("dst");
+    for host in ["c2r9p4", "c2r9p3"] {
+        let rid = transfer::compute_resume_id(host, name, files, staged.total_bytes);
+        let hex: String = rid.iter().map(|b| format!("{b:02x}")).collect();
+        let part = dst.join(format!(".sauron-part-{hex}/work"));
+        fs::create_dir_all(part.join("more/deep")).unwrap();
+        fs::create_dir_all(part.join("sub")).unwrap();
+        for extra in ["more/deep/x", "sub/y", "z"] {
+            fs::write(part.join(extra), b"never offered").unwrap();
+        }
+    }
+    let (_, theirs, _) = sent_and_received(vec![work], &dst).await;
+    let used = fs::read_dir(&dst).unwrap().count();
+    let mut here: Vec<String> = Vec::new();
+    let mut open = vec![dst.join("work")];
+    while let Some(dir) = open.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            here.push(path.strip_prefix(&dst).unwrap().display().to_string());
+            if path.is_dir() {
+                open.push(path);
+            }
+        }
+    }
+    here.sort();
+    let _ = fs::remove_dir_all(&root);
+    assert!(
+        matches!(theirs, Some(ShareEvent::TransferDone { .. })),
+        "{theirs:?}"
+    );
+    // One of the two was taken up: the other's still there.
+    assert_eq!(used, 2, "the staged folder was used");
+    assert_eq!(here, ["work/b.txt", "work/sub", "work/sub/a.txt"]);
+}

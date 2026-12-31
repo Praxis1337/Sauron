@@ -8,6 +8,9 @@ pub(super) const SUMMARY_LIMIT: u64 = 4096;
 pub(super) const DAY_SECS: u64 = 86_400;
 /// The most seconds one week can hold.
 const WEEK_SECS: u64 = 604_800;
+/// The most seconds a period can hold: it's 7 counted days, over any number
+/// of calendar days. As profile.py's PERIOD_HOURS.
+const PERIOD_SECS: u64 = 62 * DAY_SECS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Day {
@@ -153,11 +156,11 @@ impl Report {
                 Some(Some(number(s, max)?))
             }
         }
-        let total = number(parts.next()?, WEEK_SECS)?;
+        let total = number(parts.next()?, PERIOD_SECS)?;
         // The profile helper sends zero when the portal omits its target:
         // then the person's own goal applies, not one made up for Attendo.
         let target = Some(number(parts.next()?, WEEK_SECS)?).filter(|&t| t > 0);
-        let previous = optional(parts.next()?, WEEK_SECS)?;
+        let previous = optional(parts.next()?, PERIOD_SECS)?;
         let today = optional(parts.next()?, DAY_SECS)?;
         let estimate = number(parts.next()?, 1)? == 1;
         let counted = number(parts.next()?, 7)? as usize;

@@ -30,7 +30,29 @@ impl Revision {
     /// be read when loaded is never written over: what it holds now is
     /// unknown, so `text` always goes to a conflict copy.
     pub fn save(&mut self, dir: &Path, file: &str, text: &str) -> io::Result<Saved> {
+        match self.save_in_place(dir, file, text)? {
+            Some(stamp) => Ok(Saved::Written(stamp)),
+            None => {
+                let copy = save_conflict_copy(dir, file, text)?;
+                Ok(Saved::Conflict { copy })
+            }
+        }
+    }
+
+    /// [`save`](Self::save), but `None` and nothing written when it needs a
+    /// conflict copy. Several files can be saved at once this way; their
+    /// copies can't, as two could pick the same name.
+    pub fn save_in_place(
+        &mut self,
+        dir: &Path,
+        file: &str,
+        text: &str,
+    ) -> io::Result<Option<Option<SystemTime>>> {
         let path = inside(dir, file)?;
+        // It couldn't be read back.
+        if text.len() as u64 > MAX_FILE {
+            return Err(too_big());
+        }
         let on_disk = match read_text(&path) {
             Ok(s) => Self::of(&s),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Self::Missing,
@@ -42,16 +64,49 @@ impl Revision {
         let next = Self::of(text);
         if on_disk == next {
             *self = next;
-            return Ok(Saved::Written(modified(dir, file)));
+            return Ok(Some(modified(dir, file)));
         }
         if on_disk != *self || *self == Self::Unreadable {
-            let copy = save_conflict_copy(dir, file, text)?;
-            return Ok(Saved::Conflict { copy });
+            return Ok(None);
         }
         let stamp = write(dir, file, text)?;
         *self = next;
-        Ok(Saved::Written(stamp))
+        Ok(Some(stamp))
     }
+}
+
+/// How many files are read or written at once.
+const AT_ONCE: usize = 8;
+
+/// `each` done to every one of `files`, several at once when there are more
+/// than a few: the home folder is a network disk on the campus computers,
+/// where each file waits for an answer. The results come in the same order.
+pub fn several_at_once<T: Send, R: Send>(files: Vec<T>, each: impl Fn(T) -> R + Sync) -> Vec<R> {
+    use std::sync::{Mutex, PoisonError};
+    if files.len() < 3 {
+        return files.into_iter().map(each).collect();
+    }
+    let helpers = files.len().min(AT_ONCE) - 1;
+    let left = Mutex::new(files.into_iter().enumerate());
+    let done = Mutex::new(Vec::new());
+    let work = || loop {
+        let next = left.lock().unwrap_or_else(PoisonError::into_inner).next();
+        let Some((i, file)) = next else { return };
+        let result = (i, each(file));
+        done.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(result);
+    };
+    std::thread::scope(|s| {
+        for _ in 0..helpers {
+            // One that can't start leaves its share to the others.
+            let _ = std::thread::Builder::new().spawn_scoped(s, work);
+        }
+        work();
+    });
+    let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, result)| result).collect()
 }
 
 /// What saving a file did.
@@ -91,7 +146,11 @@ fn save_conflict_copy(dir: &Path, file: &str, text: &str) -> io::Result<String> 
 }
 
 /// The most Sauron reads from one Focus file.
-pub(super) const MAX_FILE: u64 = 4 * 1024 * 1024;
+pub const MAX_FILE: u64 = 4 * 1024 * 1024;
+
+fn too_big() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "file is over 4 MiB")
+}
 
 /// Reads a regular file as text: never through a link, never waiting on a
 /// pipe or device, and nothing over 4 MiB.
@@ -108,7 +167,6 @@ pub fn read_text(path: &Path) -> io::Result<String> {
             "not a regular file",
         ));
     }
-    let too_big = || io::Error::new(io::ErrorKind::InvalidData, "file is over 4 MiB");
     if meta.len() > MAX_FILE {
         return Err(too_big());
     }

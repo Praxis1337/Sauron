@@ -723,7 +723,48 @@ async fn players(bus: &zbus::Connection) -> Option<Vec<String>> {
         .filter(|n| n.starts_with(PREFIX))
         .collect();
     names.sort();
+    without_proxies(&mut names);
     Some(names)
+}
+
+/// Leaves out those that only speak for another player there: it would be
+/// paused for itself.
+fn without_proxies(names: &mut Vec<String>) {
+    names.retain(|n| n != "org.mpris.MediaPlayer2.playerctld");
+    let browser = names
+        .iter()
+        .any(|n| n.strip_prefix(PREFIX).is_some_and(is_browser));
+    if browser {
+        names.retain(|n| n != "org.mpris.MediaPlayer2.plasma-browser-integration");
+    }
+}
+
+/// Leaves out a player's second name (VLC has two with its D-Bus control
+/// on): the same process with the same track. One process may have several
+/// players, as those of a phone.
+async fn without_twins(bus: &zbus::Connection, found: &mut Vec<(String, Read)>) {
+    let mut i = 1;
+    while i < found.len() {
+        let twin = found[..i]
+            .iter()
+            .find(|(_, before)| same_track(before, &found[i].1));
+        let twin = match twin {
+            Some((name, _)) => {
+                let pid = owner(bus, name).await;
+                pid.is_some() && pid == owner(bus, &found[i].0).await
+            }
+            None => false,
+        };
+        if twin {
+            found.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn same_track(a: &Read, b: &Read) -> bool {
+    !a.title.is_empty() && (&a.title, &a.artist, a.length) == (&b.title, &b.artist, b.length)
 }
 
 /// How long a player's name may be in the pill's words.
@@ -1077,6 +1118,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                     None => silent.push(name),
                 }
             }
+            without_twins(&bus, &mut found).await;
             truly = found
                 .iter()
                 .map(|(n, r)| (n.clone(), r.playing, !r.no_pause))

@@ -25,6 +25,8 @@ mod above;
 mod apps;
 mod desktop;
 mod dock;
+#[cfg(test)]
+pub(super) mod fake;
 mod list;
 mod lock;
 mod media_ctl;
@@ -90,6 +92,23 @@ impl Error for Permanent {}
 
 fn permanent(why: impl Into<String>) -> Box<dyn Error> {
     Box::new(Permanent(why.into()))
+}
+
+/// The display can't have the island now (no monitor, or too small a
+/// resolution), but may again: tried for as long as it takes.
+#[derive(Debug)]
+struct Waiting(String);
+
+impl std::fmt::Display for Waiting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for Waiting {}
+
+fn waiting(why: impl Into<String>) -> Box<dyn Error> {
+    Box::new(Waiting(why.into()))
 }
 
 /// Run the island until the app stops it (`wake` closed, or `updates`
@@ -160,7 +179,13 @@ pub fn run(
                 // Off screen until it's back: the app's own windows stand
                 // in for it meanwhile, rather than waiting on it.
                 send(Output::Shown(false));
-                let Some(wait) = retry.failed(started, now) else {
+                let wait = if e.is::<Waiting>() {
+                    send(Output::Waiting(e.to_string()));
+                    retry = Reconnect::default();
+                    RECONNECT_MOST
+                } else if let Some(wait) = retry.failed(started, now) {
+                    wait
+                } else {
                     return Err(e);
                 };
                 let until = now + wait;

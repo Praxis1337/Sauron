@@ -46,6 +46,10 @@ pub(in crate::app) enum Holds {
     Missing,
     /// Its encrypted files were deleted.
     Gone,
+    /// Encrypting it stopped part way: its files are still in plain sight.
+    Unfinished,
+    /// Its files are back, but removing its encryption stopped after that.
+    Back,
 }
 
 /// One item as the side shows it.
@@ -64,6 +68,15 @@ struct Item {
 }
 
 impl App {
+    /// How folders that aren't open are.
+    fn closed(&self, folders: &[PathBuf]) -> Holds {
+        match self.plain_in(folders) {
+            Some(vault::Plain::NotYet) => Holds::Unfinished,
+            Some(vault::Plain::Back) => Holds::Back,
+            None => Holds::Locked,
+        }
+    }
+
     /// What the side shows: the picked item, and how it is.
     fn vault_item(&self) -> Item {
         let (browsers, folders) = self.vault_lists();
@@ -81,7 +94,7 @@ impl App {
                         match self.opened(&folders) {
                             Opened::All => Holds::Open,
                             Opened::Some => Holds::Part,
-                            Opened::None => Holds::Locked,
+                            Opened::None => self.closed(&folders),
                         }
                     };
                     return Item {
@@ -106,7 +119,7 @@ impl App {
                 } else if !dir.exists() {
                     Holds::Missing
                 } else {
-                    Holds::Locked
+                    self.closed(std::slice::from_ref(&dir))
                 };
                 return Item {
                     holds,
@@ -168,7 +181,9 @@ impl App {
         let item = self.vault_item();
         let (light, sign) = match (item.holds, item.browser) {
             (Holds::Locked, _) => (Light::Green, Sign::Lock),
-            (Holds::Open | Holds::Part, _) => (Light::Amber, Sign::Open),
+            (Holds::Open | Holds::Part | Holds::Unfinished | Holds::Back, _) => {
+                (Light::Amber, Sign::Open)
+            }
             (Holds::Missing, _) => (Light::Amber, Sign::Folder),
             (Holds::Gone, _) => (Light::Quiet, Sign::Gone),
             (Holds::Nothing, _) => (Light::Quiet, Sign::Shield),
@@ -259,6 +274,12 @@ impl App {
                 "The folder was deleted while it was locked. Your files are safe: unlock it to bring it back."
             }
             Holds::Gone => "Its encrypted files were deleted, so it can’t be unlocked.",
+            Holds::Unfinished => {
+                "Not encrypted yet: that stopped part way. Anyone who can open your home folder can read it."
+            }
+            Holds::Back => {
+                "Its files are back to normal, but removing its encryption didn’t quite finish."
+            }
         }
         .into()
     }
@@ -375,6 +396,18 @@ impl App {
                     ]
                 }
             },
+            // Unlocking it finishes what stopped, and it's open then.
+            Holds::Unfinished => vec![big(
+                Some(Sign::Lock),
+                (
+                    "Finish encrypting".into(),
+                    unlock(self.unlock_ways(&item.folders)[0]),
+                ),
+            )],
+            Holds::Back => vec![big(
+                None,
+                ("Finish removing…".into(), named(Msg::UnprotectItem)),
+            )],
             // Nothing left to unlock: the only way on is to start fresh.
             Holds::Gone => {
                 let lost = self.orphans(&item.folders);

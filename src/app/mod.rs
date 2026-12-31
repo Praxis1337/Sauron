@@ -114,6 +114,8 @@ pub struct App {
     tab: Tab,
     /// The connection watcher's state, shared with its background task.
     watch: std::sync::Arc<std::sync::Mutex<Watch>>,
+    /// Whether its last look found someone connected to this post.
+    someone_connected: bool,
     sessions: BTreeSet<String>,
     session_generation: u64,
     sessions_unavailable: bool,
@@ -157,6 +159,8 @@ pub struct App {
     alert: Option<Modal>,
     /// The alert window can't open here, so alerts use the in-app sheet.
     alert_window_failed: bool,
+    /// When to try the alert window again.
+    alert_window_retry: Option<Instant>,
     /// Writes later alerts to the open alert window.
     alert_feed: crate::popup::Feed,
     /// Alerts sent to the open window, waiting behind `alert`.
@@ -314,6 +318,8 @@ pub struct App {
     error: String,
     count: Result<usize, String>,
     audit: AuditLogger,
+    /// Lines one message leaves to be logged together at its end.
+    log_waiting: Option<Vec<(String, String)>>,
     /// Connections of ignored hosts, counted for the audit log's hourly line.
     ignored: update::IgnoredTally,
     /// Epoch for all looping animations.
@@ -340,6 +346,10 @@ pub struct App {
     /// Enrolled folders that are unlocked, refreshed every couple of seconds.
     open_dirs: BTreeSet<PathBuf>,
     moved_open: BTreeSet<PathBuf>,
+    /// The folders "Remove all" is at work on.
+    removing_all: Vec<PathBuf>,
+    /// Encrypted folders whose files are in plain sight, and why.
+    in_plain: std::collections::BTreeMap<PathBuf, vault::Plain>,
     /// Protected browsers that closed and wait their turn to be locked.
     browsers_to_lock: std::collections::BTreeSet<PathBuf>,
     ticks: u32,
@@ -438,7 +448,7 @@ pub struct App {
     pending_browser: Option<(String, Vec<String>)>,
     /// A browser asked for while Sauron was busy (locking its data, say):
     /// asked for again once that ends and no popup is in the way.
-    waiting_browser: Option<(String, Vec<String>)>,
+    waiting_browser: std::collections::VecDeque<(String, Vec<String>)>,
     /// "Open it here anyway?" for a browser whose lock names another
     /// computer, asked once the popup that was open then closes.
     pending_lock_ask: Option<Modal>,
@@ -504,6 +514,7 @@ impl App {
         let audit = AuditLogger::new(p.audit_log.clone());
         let open_dirs = vault::unlocked_dirs(&p).unwrap_or_default();
         let moved_open = vault_state::moved_open(&p);
+        let in_plain = vault::in_plain_sight(&p);
         sauron::updates::unlocked_now(&open_dirs);
         let face_changed = vault::face::change(&p);
         let face_enrolled = face_changed.is_none() && vault::face::enrolled(&p);
@@ -600,8 +611,10 @@ impl App {
             modal,
             count,
             audit,
+            log_waiting: None,
             ignored: Default::default(),
             watch: Default::default(),
+            someone_connected: false,
             sessions: BTreeSet::new(),
             session_generation: 0,
             sessions_unavailable: false,
@@ -629,6 +642,7 @@ impl App {
             pending: VecDeque::new(),
             alert: None,
             alert_window_failed: false,
+            alert_window_retry: None,
             alert_feed: Default::default(),
             alert_sent: VecDeque::new(),
             opened: Instant::now(),
@@ -666,6 +680,8 @@ impl App {
             last_check: None,
             moved_open,
             open_dirs,
+            in_plain,
+            removing_all: Vec::new(),
             ticks: 0,
             tab_changed: Instant::now(),
             section_changed: Instant::now(),
@@ -713,7 +729,7 @@ impl App {
             face_reading: false,
             keyring_asked: 0,
             pending_browser: None,
-            waiting_browser: None,
+            waiting_browser: Default::default(),
             pending_lock_ask: None,
             guide_picked: BTreeSet::new(),
             guide_plan: None,
@@ -735,6 +751,9 @@ impl App {
         if let Some(left) = app.unfinished.first() {
             app.notice = left.says();
         }
+        // Saved by a version that took one.
+        let dir = app.c.share_save_dir.take();
+        app.c.share_save_dir = dir.map(update::share::vault_link::not_a_link);
         app.sync_share_save_dir();
         if let Err(e) = &app.count {
             app.error = e.clone();
@@ -781,8 +800,11 @@ impl App {
         // Not with settings that couldn't be read: what they say is unknown.
         if !cfg!(test) && sauron::updates::is_released() && app.c.unread.is_none() {
             let pin = !app.c.favorite_added;
-            if pin {
+            // Turned off in GNOME's Startup Applications: Settings follows.
+            let no_login = app.c.start_at_login && sauron::desktop::turned_off(&app.p.home_dir);
+            if pin || no_login {
                 app.c.favorite_added = true;
+                app.c.start_at_login &= !no_login;
                 app.save();
             }
             let (home, at_login) = (app.p.home_dir.clone(), app.c.start_at_login);
