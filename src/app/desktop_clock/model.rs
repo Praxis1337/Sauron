@@ -45,7 +45,7 @@ pub enum Change {
     NeedWeekdays(bool),
     Shows(TimerShows),
     /// The timer's hours and the week's total trade places.
-    TimerFirst(bool),
+    TotalFirst(bool),
     Notifications(bool),
     Dnd(bool),
     /// One of Sauron's tools in the island, on or off.
@@ -76,7 +76,7 @@ impl Change {
             Self::Seconds => "clock.seconds",
             Self::FollowAttendo(_) => "clock.attendo",
             Self::ShowNeed(_) => "clock.need",
-            Self::TimerFirst(_) => "clock.first",
+            Self::TotalFirst(_) => "clock.first",
             Self::Notifications(_) => "clock.notes",
             Self::Dnd(_) => "clock.dnd",
             Self::PauseInCalls(_) => "clock.calls",
@@ -115,7 +115,7 @@ impl Change {
             Self::ShowNeed(v) => p.show_need = v,
             Self::NeedWeekdays(v) => p.need_weekdays = v,
             Self::Shows(v) => p.shows = v,
-            Self::TimerFirst(v) => p.timer_first = v,
+            Self::TotalFirst(v) => p.total_first = v,
             Self::Notifications(v) => p.notifications = v,
             Self::Dnd(v) => p.dnd = v,
             Self::PauseInCalls(v) => p.pause_in_calls = v,

@@ -81,9 +81,11 @@ pub struct ClockPrefs {
     /// Spread that share over weekdays only.
     pub need_weekdays: bool,
     pub shows: TimerShows,
-    /// The island says the timer's hours, and the week's total under the
-    /// pointer: the two swapped.
-    pub timer_first: bool,
+    /// The island says the week's total, and the timer's hours under the
+    /// pointer: the two swapped. `clock_timer_first`, which was the other way
+    /// round and off at first, isn't read any more: everybody had it saved,
+    /// chosen or not.
+    pub total_first: bool,
     /// Closed the timer's former panel on a click away. Nothing uses it
     /// now; kept so settings written by earlier versions read the same.
     pub click_away: bool,
@@ -117,7 +119,7 @@ impl Default for ClockPrefs {
             show_need: true,
             need_weekdays: false,
             shows: TimerShows::Today,
-            timer_first: false,
+            total_first: false,
             click_away: true,
             notifications: true,
             dnd: false,
@@ -188,7 +190,7 @@ impl ClockPrefs {
             "clock_follow_attendo" => self.follow_attendo = parse_bool(value, line)?,
             "clock_show_need" => self.show_need = parse_bool(value, line)?,
             "clock_need_weekdays" => self.need_weekdays = parse_bool(value, line)?,
-            "clock_timer_first" => self.timer_first = parse_bool(value, line)?,
+            "clock_total_first" => self.total_first = parse_bool(value, line)?,
             "clock_click_away" => self.click_away = parse_bool(value, line)?,
             "clock_notifications" => self.notifications = parse_bool(value, line)?,
             "clock_dnd" => self.dnd = parse_bool(value, line)?,
@@ -216,7 +218,7 @@ impl ClockPrefs {
             ("follow_attendo", self.follow_attendo),
             ("show_need", self.show_need),
             ("need_weekdays", self.need_weekdays),
-            ("timer_first", self.timer_first),
+            ("total_first", self.total_first),
             ("click_away", self.click_away),
             ("notifications", self.notifications),
             ("dnd", self.dnd),

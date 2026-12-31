@@ -104,7 +104,7 @@ const SECTIONS: [(usize, &str, &[Group]); 8] = [
                 "Timer",
                 &[
                     "Timer shows",
-                    "Swap the total and today's hours",
+                    "Swap today's hours and the total",
                     "Show seconds",
                 ],
             ),
@@ -722,7 +722,7 @@ fn the_island_preview_shows_the_row_pointed_at_or_just_changed() {
         Some(IslandRow::Calls)
     );
     assert_eq!(
-        IslandRow::of(Change::TimerFirst(true)),
+        IslandRow::of(Change::TotalFirst(true)),
         Some(IslandRow::Swap)
     );
     assert_eq!(IslandRow::of(Change::Goal(30)), None);

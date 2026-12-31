@@ -30,7 +30,7 @@ pub type SavedDays = BTreeMap<NaiveDate, Saved>;
 pub fn merge(days: &mut SavedDays, report: &Report) -> bool {
     let mut changed = false;
     for day in &report.history {
-        if day.date >= report.as_of || (day.seconds.is_none() && day.counted.is_none()) {
+        if day.date >= report.as_of || !day.attended() {
             continue;
         }
         let old = days.get(&day.date).copied().unwrap_or_default();

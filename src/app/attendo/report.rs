@@ -12,6 +12,9 @@ const WEEK_SECS: u64 = 604_800;
 /// of calendar days. As profile.py's PERIOD_HOURS.
 const PERIOD_SECS: u64 = 62 * DAY_SECS;
 
+/// What profile.py says of a day when each of its meals was missed.
+pub const NO_MEAL: &str = "No meal";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Day {
     pub date: NaiveDate,
@@ -23,6 +26,12 @@ pub struct Day {
 }
 
 impl Day {
+    /// Whether Attendo said anything of the attendance: a day off with a
+    /// meal has only that.
+    pub fn attended(&self) -> bool {
+        self.seconds.is_some() || self.counted.is_some()
+    }
+
     pub fn can_review(&self) -> bool {
         self.counted == Some(false) && self.can_count == Some(true)
     }
@@ -62,6 +71,8 @@ pub struct Report {
     /// The `as_of` day's own row in the period, once the portal publishes
     /// it: its hours are then part of `total`.
     pub today_row: TodayRow,
+    /// The `as_of` day's meals so far, or [`NO_MEAL`]. `None`: not said.
+    pub today_meals: Option<String>,
     pub as_of: NaiveDate,
     pub history: Vec<Day>,
     pub updated: NaiveTime,
@@ -125,6 +136,7 @@ impl Report {
             counted: 2,
             daily,
             today_row: TodayRow::Absent,
+            today_meals: None,
             as_of: today,
             history,
             updated: NaiveTime::from_hms_opt(wall.hour(), wall.minute() / 10 * 10, 0)
@@ -188,7 +200,18 @@ impl Report {
         if parts.next().is_some() {
             return None;
         }
-        let as_of: NaiveDate = lines.next()?.parse().ok()?;
+        fn eaten(meals: &str) -> Option<&str> {
+            let fine =
+                !meals.is_empty() && meals.len() <= 100 && !meals.chars().any(char::is_control);
+            fine.then_some(meals)
+        }
+        // Summaries saved before today's meals were sent have the date only.
+        let line = lines.next()?;
+        let (as_of, today_meals) = match line.split_once(" meals ") {
+            Some((date, meals)) => (date, Some(eaten(meals)?.to_owned())),
+            None => (line, None),
+        };
+        let as_of: NaiveDate = as_of.parse().ok()?;
         let mut history = Vec::new();
         for line in lines {
             let mut row = line.splitn(6, ' ');
@@ -202,10 +225,7 @@ impl Report {
             let counted = flag(row.next()?)?;
             let sponsored = flag(row.next()?)?;
             let can_count = flag(row.next()?)?;
-            let meals = row.next()?;
-            if meals.is_empty() || meals.len() > 100 || meals.chars().any(char::is_control) {
-                return None;
-            }
+            let meals = eaten(row.next()?)?;
             history.push(Day {
                 date,
                 seconds,
@@ -229,6 +249,7 @@ impl Report {
             counted,
             daily,
             today_row,
+            today_meals,
             updated: Local::now().time(),
             stored: true,
         })
@@ -298,6 +319,21 @@ mod tests {
             assert!(Report::parse(&bad).is_none());
         }
     }
+    #[test]
+    fn today_s_meals_come_with_the_date_and_may_be_missing() {
+        let read = |extra: &str| Report::parse(&format!("{SAMPLE}{extra}"));
+        assert_eq!(read("").unwrap().today_meals, None);
+        let r = read(" meals Breakfast · Lunch\n2026-12-12 -1 ? ? ? Lunch").unwrap();
+        assert_eq!(r.today_meals.as_deref(), Some("Breakfast · Lunch"));
+        assert_eq!(r.as_of.to_string(), "2026-12-13");
+        // A day off with a meal says nothing of attendance.
+        assert!(!r.history[0].attended());
+        for bad in [" meals ", " meals", " Lunch", " meals a\tb"] {
+            assert!(read(bad).is_none(), "{bad}");
+        }
+        assert!(read(&format!(" meals {}", "x".repeat(101))).is_none());
+    }
+
     #[test]
     fn day_status_requires_an_explicit_offer_and_a_completed_day() {
         let line = "2026-12-12 0 0 1 1 Lunch · Dinner";

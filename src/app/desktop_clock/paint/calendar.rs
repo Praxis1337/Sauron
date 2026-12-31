@@ -365,7 +365,7 @@ enum Standing {
 /// or what's kept of the ones before.
 fn counted(m: &Clock, date: NaiveDate) -> Option<(bool, bool)> {
     let r = report_of(&m.frame)?;
-    if let Some(day) = r.day(date) {
+    if let Some(day) = r.day(date).filter(|d| d.attended()) {
         return Some((day.counted?, day.can_review()));
     }
     // The report's own day isn't among those before it.

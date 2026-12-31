@@ -195,6 +195,30 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(summary(page([period], mealHistory=records), TODAY).splitlines()[2:],
                          ["2026-12-12 -1 ? ? ? Couscous"])
 
+    def test_the_portal_s_own_meals_list_is_read(self):
+        # The shape Attendo sends: one list, a row a day, a flag a meal.
+        def had(day, *meals):
+            return {"date": day, **{meal: meal in meals for meal in ("breakfast", "lunch", "dinner")}}
+        period = {"weekStart": "2026-12-08", "weekEnd": "2026-12-14", "total": 8,
+                  "daily": [{"date": "2026-12-12", "hours": 4, "counted": True},
+                            {"date": "2026-12-11", "hours": 4, "counted": False},
+                            {"date": "2026-12-08", "hours": 0, "counted": False}]}
+        meals = [had("2026-12-13", "lunch"), had("2026-12-12", "breakfast", "dinner"), had("2026-12-11"),
+                 had("2026-12-10", "lunch"), had("2026-12-09"), had("2026-11-28", "lunch"),
+                 had("2026-12-14", "lunch"),
+                 {"date": "2026-12-08", "breakfast": False, "lunch": None, "dinner": False}]
+        self.assertEqual(summary(page([period], meals=meals), TODAY).splitlines()[1:],
+                         ["2026-12-13 meals Lunch",
+                          "2026-12-12 14400 1 ? ? Breakfast · Dinner",
+                          "2026-12-11 14400 0 ? ? No meal",
+                          # A day off with a meal; one without (the 9th) has no row.
+                          "2026-12-10 -1 ? ? ? Lunch",
+                          # A meal it says nothing of: not known.
+                          "2026-12-08 0 0 ? ? —"])
+        meals[0] = had("2026-12-13")
+        self.assertEqual(summary(page([period], meals=meals), TODAY).splitlines()[1], "2026-12-13 meals No meal")
+        self.assertEqual(summary(page([period], meals=meals[1:]), TODAY).splitlines()[1], "2026-12-13")
+
     def test_empty_unknown_and_false_are_different(self):
         period = {"weekStart": "2026-12-08", "weekEnd": "2026-12-14", "total": 0,
                   "daily": [{"date": "2026-12-12", "hours": None, "counted": False, "meals": []},

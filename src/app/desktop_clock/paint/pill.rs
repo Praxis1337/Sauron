@@ -337,7 +337,7 @@ pub(super) fn main_content(
         };
         let place = (from, cy - 11., (room - ENDS.0).max(1.), 22.);
         melting(g, place, &m, &l.peek.on, &by, 1., &mut |c, on| {
-            let (says, note) = if *on != l.timer_first {
+            let (says, note) = if *on == l.total_first {
                 (&l.timer, l.note)
             } else {
                 (&l.period.0, l.period.1.as_str())
@@ -1105,7 +1105,7 @@ mod tests {
         assert_ne!(quiet.0.data(), loud.0.data());
     }
 
-    /// Under the pointer it says today's hours, and nothing moves. The
+    /// Under the pointer it says the other hours, and nothing moves. The
     /// music has room: the island goes aside for it.
     #[test]
     fn nothing_moves_under_the_pointer() {
@@ -1312,9 +1312,9 @@ mod tests {
             percent: 50,
         };
         let shine = Bloom::new(t0).shine(at);
-        let mut of = |timer_first, peek| {
+        let mut of = |total_first, peek| {
             let mut m = Clock::new();
-            m.frame.prefs.timer_first = timer_first;
+            m.frame.prefs.total_first = total_first;
             let mut island = Island::new(t0);
             island.ask_peek(peek, t0);
             island.tick_peek(t0 + Duration::from_millis(200));
@@ -1348,11 +1348,11 @@ mod tests {
             );
             (img, shape.w)
         };
-        let (total, today) = (of(false, false), of(false, true));
+        let (today, total) = (of(false, false), of(false, true));
         let (first, under) = (of(true, false), of(true, true));
         assert!(total.0.data() != today.0.data());
-        assert!(first.0.data() == today.0.data() && first.1 == today.1);
-        assert!(under.0.data() == total.0.data() && under.1 == total.1);
+        assert!(first.0.data() == total.0.data() && first.1 == total.1);
+        assert!(under.0.data() == today.0.data() && under.1 == today.1);
     }
 
     /// Without motion a new song is there whole at once.

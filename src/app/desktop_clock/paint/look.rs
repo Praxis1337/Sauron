@@ -31,7 +31,8 @@ pub struct Look {
     /// The desktop's own date and time (docked).
     pub(super) date: Option<String>,
     pub(super) time: Option<String>,
-    /// The timer's hours, under the pointer unless they're swapped: "3h 51m", and which they are.
+    /// The timer's hours, there at rest unless they're swapped: "3h 51m",
+    /// and which they are.
     pub(super) timer: String,
     pub(super) note: &'static str,
     /// The week's (or Attendo's period's) hours and its goal, and how much
@@ -48,9 +49,9 @@ pub struct Look {
     /// The volume in the bars' place, and how far its line is there.
     pub(super) level: Option<(u8, f32)>,
     /// Whether the pointer is on it, for the other hours; and whether
-    /// that's the period's, the timer's being there at rest.
+    /// that's the timer's, the period's being there at rest.
     pub(super) peek: Peek,
-    pub(super) timer_first: bool,
+    pub(super) total_first: bool,
     /// The timed thing in the capsule beside the island (an alert, an eye
     /// break, a file, the Focus timer), and how wide that capsule is (0
     /// when there's none).
@@ -596,7 +597,7 @@ pub fn look(
         sign: island.sign(now, p.motion),
         level: island.level(now, p.motion),
         peek,
-        timer_first: p.timer_first,
+        total_first: p.total_first,
         live,
         now_w,
         #[cfg(test)]

@@ -279,8 +279,8 @@ fn out_by((out, at): (bool, Instant), now: Instant, motion: bool) -> f32 {
     }
 }
 
-/// How long the pointer stays before the island says today's hours, or goes
-/// before it says the period's again; and how long the light that comes with
+/// How long the pointer stays before the island says the other hours, or goes
+/// before it says the first again; and how long the light that comes with
 /// them lasts (seconds).
 const PEEK_WAITS: Duration = Duration::from_millis(110);
 const PEEK_LIGHT: f32 = 1.7;
@@ -300,7 +300,7 @@ pub struct Island {
     /// The same for the capsule beside it (0 while there's none); nothing
     /// before the first is known.
     side: Option<(f32, f32, Instant)>,
-    /// Under the pointer, saying today's hours: whether it is, and since
+    /// Under the pointer, saying the other hours: whether it is, and since
     /// when; and what was asked for last, which comes a moment later.
     peek: (bool, Instant),
     asked: (bool, Instant),

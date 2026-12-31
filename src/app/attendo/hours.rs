@@ -87,7 +87,7 @@ type Recorded = Option<(bool, Option<u64>)>;
 fn recorded(report: &Report, date: NaiveDate) -> Recorded {
     report
         .day(date)
-        .filter(|d| d.seconds.is_some() || d.counted.is_some())
+        .filter(|d| d.attended())
         .map(|d| (d.counted == Some(true), d.seconds))
 }
 

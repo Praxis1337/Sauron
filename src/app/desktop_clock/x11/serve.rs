@@ -1657,7 +1657,7 @@ pub(super) fn serve(
         }
         island.set_sign(marks.mark(), now);
         island.set_level(marks.level, now);
-        // Under the pointer the island says today's hours: not under a card
+        // Under the pointer the island says the other hours: not under a card
         // or a drag.
         // Nor on the time, where Eyes' words come instead.
         let on = matches!(zone_hover, Some(paint::Zone::Day | paint::Zone::Status))

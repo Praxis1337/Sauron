@@ -86,16 +86,16 @@ impl App {
                 IslandRow::Swap,
                 setting(
                     k,
-                    "Swap the total and today's hours",
+                    "Swap today's hours and the total",
                     Some(
-                        if p.timer_first {
-                            "The timer is on the island. Point at it for the total."
-                        } else {
+                        if p.total_first {
                             "The total is on the island. Point at it for the timer."
+                        } else {
+                            "The timer is on the island. Point at it for the total."
                         }
                         .into(),
                     ),
-                    on(p.timer_first, Change::TimerFirst),
+                    on(p.total_first, Change::TotalFirst),
                 ),
             ),
             shows(

@@ -156,6 +156,7 @@ Nothing is encrypted, dimmed or shared until you ask for it:
 | Do this | And |
 | :--- | :--- |
 | Click the time | The Today card opens: notifications, the month and your week |
+| Rest the pointer on the hours | The week's total and your goal, in place of today's hours |
 | Rest the pointer on the time, then press and slide | The screen dims less or more |
 | Rest the pointer on the music | Back, pause and next come out |
 | Right-click | The island's settings open |

@@ -762,7 +762,7 @@ impl IslandRow {
             Change::Enable(_) => Self::Show,
             Change::Dock | Change::Reset => Self::Dock,
             Change::Shows(_) => Self::Timer,
-            Change::TimerFirst(_) => Self::Swap,
+            Change::TotalFirst(_) => Self::Swap,
             Change::Seconds => Self::Seconds,
             Change::Notifications(_) => Self::Notifications,
             Change::Dnd(_) => Self::Dnd,

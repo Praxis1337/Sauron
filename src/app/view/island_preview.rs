@@ -194,13 +194,13 @@ impl App {
                     TimerShows::Week => "The week's total so far",
                 },
             ),
-            IslandRow::Swap if p.timer_first => (
+            IslandRow::Swap if p.total_first => (
                 Doing::Nothing,
-                "The timer first, the total under the pointer",
+                "The total first, the timer under the pointer",
             ),
             IslandRow::Swap => (
                 Doing::Nothing,
-                "The total first, the timer under the pointer",
+                "The timer first, the total under the pointer",
             ),
             IslandRow::Seconds if p.seconds => (Doing::Nothing, "The timer counts the seconds"),
             IslandRow::Seconds => (Doing::Nothing, "The timer counts the minutes"),

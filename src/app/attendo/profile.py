@@ -9,7 +9,7 @@ Success is the summary from summary():
   - a header line: start end total target previous today estimate counted
     d1..d7 [today_secs today_counted]. Hours are in seconds; -1 means unknown.
     The today pair is "- ?" while the portal has no row for today yet.
-  - the as_of date line.
+  - the as_of date line, then " meals " and today's meals when known.
   - history rows from history(): date secs counted sponsored can_count meals.
     A flag is 1, 0 or ? (unknown).
 
@@ -31,6 +31,8 @@ PROFILE = f"https://{ATTENDO_HOST}/students/profile"
 # The largest profile page read.
 MAX_PAGE = 4 * 1024 * 1024
 MEALS = ("breakfast", "lunch", "dinner", "snack")
+# The meals of every day: none was had only when each of them says so.
+DAILY_MEALS = ("breakfast", "lunch", "dinner")
 # Record flags that say a meal was had.
 CONSUMED = ("consumed", "eaten", "taken", "scanned")
 # Days of meal details sent back.
@@ -97,10 +99,20 @@ def mark(value):
     return "?" if value is None else str(int(value))
 
 
+def meals_text(row):
+    labels = list(dict.fromkeys(meal_labels(row) + row.get("labels", [])))
+    ate = flag(row, "hasEaten", "ate", "hadMeal", "hasMeal")
+    text = " · ".join(labels) or {True: "Meal recorded", False: "No meal", None: "—"}[ate]
+    # Bound the complete response below the helper's stdout pipe capacity.
+    return text.encode("utf-8")[:100].decode("utf-8", "ignore")
+
+
 def history(stream, rows, today):
     # Daily attendance, sponsorship and food are independent. Never infer any
     # one from another, especially when the portal has not published a day yet.
-    for match in re.finditer(r'"(mealHistory|mealLogs|mealsTaken)"\s*:\s*(?=\[)', stream):
+    # The portal sends "meals": [{date, breakfast, lunch, dinner}], each a flag.
+    now = {}
+    for match in re.finditer(r'"(meals|mealHistory|mealLogs|mealsTaken)"\s*:\s*(?=\[)', stream):
         try:
             records = json.JSONDecoder().raw_decode(stream, match.end())[0]
         except ValueError:
@@ -112,12 +124,18 @@ def history(stream, rows, today):
                 day = date(record.get("date") or record.get("consumedAt"))
             except ValueError:
                 continue
-            if not today - dt.timedelta(days=HISTORY_DAYS) <= day < today:
+            if not today - dt.timedelta(days=HISTORY_DAYS) <= day <= today:
                 continue
-            row = rows.setdefault(day, {})
             labels = meal_labels(record) or meal_labels({"meals": [record]})
+            # A day off without a meal has nothing to say.
+            if not labels and day != today and day not in rows:
+                continue
+            row = now if day == today else rows.setdefault(day, {})
             row.setdefault("labels", []).extend(labels)
-    output = [str(today)]
+            if all(record.get(key) is False for key in DAILY_MEALS):
+                row.setdefault("hadMeal", False)
+    eaten = meals_text(now)
+    output = [str(today) if eaten == "—" else f"{today} meals {eaten}"]
     recent = today - dt.timedelta(days=HISTORY_DAYS)
     oldest = min(recent, today.replace(day=1))
     for day, row in sorted(rows.items(), reverse=True):
@@ -126,14 +144,10 @@ def history(stream, rows, today):
         # The month chart needs only dated hours and the counted flag.
         if day < recent:
             row = {key: row[key] for key in ("secs", "counted") if key in row}
-        labels = list(dict.fromkeys(meal_labels(row) + row.get("labels", [])))
-        ate = flag(row, "hasEaten", "ate", "hadMeal", "hasMeal")
-        label = " · ".join(labels) or {True: "Meal recorded", False: "No meal", None: "—"}[ate]
         fields = [str(day), str(row.get("secs", -1)), mark(flag(row, "counted")),
                   mark(flag(row, "sponsored", "isSponsored")),
                   mark(flag(row, "canCount", "canCountDay", "canMakeCount"))]
-        # Bound the complete response below the helper's stdout pipe capacity.
-        output.append(" ".join(fields) + " " + label.encode("utf-8")[:100].decode("utf-8", "ignore"))
+        output.append(" ".join(fields) + " " + meals_text(row))
     return output
 
 

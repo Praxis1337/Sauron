@@ -632,7 +632,7 @@ fn desktop_clock_round_trip_and_validation() {
         show_need: false,
         need_weekdays: true,
         shows: crate::config::TimerShows::Week,
-        timer_first: true,
+        total_first: true,
         click_away: false,
         notifications: false,
         dnd: true,
@@ -659,6 +659,16 @@ fn desktop_clock_round_trip_and_validation() {
     assert!(!String::from_utf8(old.serialize_ini_bytes().unwrap())
         .unwrap()
         .contains("pinned"));
+    // The swap saved by earlier versions, the other way round: today's hours
+    // are there for everybody, until it's asked for now.
+    for old in ["true", "false"] {
+        let ini = format!("[Settings]\nclock_timer_first={old}\n");
+        let old = Config::parse_ini_bytes(ini.as_bytes()).unwrap();
+        assert!(!old.desktop_clock.total_first);
+        assert!(!String::from_utf8(old.serialize_ini_bytes().unwrap())
+            .unwrap()
+            .contains("timer_first"));
+    }
     for invalid in [
         "clock_enabled=maybe",
         "clock_x=1001",
@@ -670,7 +680,7 @@ fn desktop_clock_round_trip_and_validation() {
         "clock_warn_secs=20",
         "clock_shows=3",
         "clock_click_away=sometimes",
-        "clock_timer_first=both",
+        "clock_total_first=both",
         "clock_notifications=perhaps",
         "clock_dnd=2",
         "clock_pause_in_calls=2",

@@ -4,7 +4,7 @@ use super::super::logtime::week_days;
 use super::{App, AskMsg, Msg, Step};
 use super::{Choice, DayRow, End, Light, Line, Part, Question, Sign};
 use crate::app::{
-    attendo::{Command, Day, Report, Status, TodayRow},
+    attendo::{Command, Day, Report, Status, TodayRow, NO_MEAL},
     desktop_clock::Change,
 };
 use chrono::{Duration, NaiveDate};
@@ -42,7 +42,14 @@ impl App {
         let day = &self.logtime.snap.timelines[i];
         let hours = self.log_time_hours();
         let report = self.attendo.view.report.as_deref();
-        let record = report.and_then(|r| r.day(date));
+        let record = report.and_then(|r| r.day(date)).filter(|d| d.attended());
+        let meals = if ago == 0 {
+            report.and_then(|r| meals_so_far(r, date))
+        } else {
+            report
+                .and_then(|r| reported(r, date))
+                .and_then(|day| day.meals)
+        };
         let saved = self.attendo.days.get(&date).copied();
         let counted = record.map_or(saved.and_then(|d| d.counted), |d| d.counted);
         let reported = record.map_or(saved.and_then(|d| d.seconds), |d| d.seconds);
@@ -56,11 +63,15 @@ impl App {
                     "Sauron counts while your session is in use.",
                 )
             } else {
-                (whole_day(date), "Nothing was recorded on this day.")
+                (whole_day(date), "No hours were recorded on this day.")
             };
-            return Question::new("day:none", Sign::Clock, title, detail)
+            let mut q = Question::new("day:none", Sign::Clock, title, detail)
                 .lit(Light::Quiet)
                 .yes("Done", Msg::Close);
+            // Attendo may know of a meal all the same.
+            q.more_name = "Details";
+            q.facts.extend(meals.map(|meals| ("Meals".into(), meals)));
+            return q;
         }
         let (light, detail) = if ago == 0 {
             let clock = |at: i64| super::super::logtime::clock(at);
@@ -106,12 +117,12 @@ impl App {
                 let says = if sponsored { "Yes" } else { "No" };
                 q.facts.push(("Sponsored".into(), says.into()));
             }
-            if let Some(meals) = &record.meals {
-                q.facts.push(("Meals".into(), meals.clone()));
-            }
             if record.can_review() {
                 q.no = self.count_it();
             }
+        }
+        if let Some(meals) = meals {
+            q.facts.push(("Meals".into(), meals));
         }
         if !day.hosts.is_empty() {
             let name = if day.hosts.len() == 1 {
@@ -234,7 +245,7 @@ impl App {
                 (None, Some(t)) => (Light::Warm, format!("Attendo saw {t}.")),
                 (None, None) => (
                     Light::Quiet,
-                    "Attendo has no report for this day.".to_owned(),
+                    "Attendo has no hours for this day.".to_owned(),
                 ),
             };
             let mut q = Question::new("attendo:day", Sign::Calendar, whole_day(date), says)
@@ -291,6 +302,7 @@ impl App {
                     .map_or_else(|| "—".into(), |s| format_hm(s, true)),
                 status: match day {
                     None => "No report",
+                    Some(d) if !d.attended() => "No hours",
                     Some(d) if d.counted == Some(false) && !d.can_review() => "Not counted",
                     Some(d) => d.status(),
                 },
@@ -389,15 +401,29 @@ fn reported(report: &Report, date: NaiveDate) -> Option<Day> {
     if let Some(day) = report.day(date) {
         return Some(day.clone());
     }
-    match report.today_row {
-        TodayRow::Row { seconds, counted } if report.as_of == date => Some(Day {
-            date,
-            seconds,
-            counted,
-            sponsored: None,
-            can_count: None,
-            meals: None,
-        }),
-        _ => None,
+    if report.as_of != date {
+        return None;
     }
+    // The day went on after the report: a meal missing then isn't missed.
+    let meals = report.today_meals.clone().filter(|m| m != NO_MEAL);
+    let (seconds, counted) = match report.today_row {
+        TodayRow::Row { seconds, counted } => (seconds, counted),
+        _ if meals.is_some() => (None, None),
+        _ => return None,
+    };
+    Some(Day {
+        date,
+        seconds,
+        counted,
+        sponsored: None,
+        can_count: None,
+        meals,
+    })
+}
+
+/// Today's meals, when the report is today's.
+fn meals_so_far(report: &Report, today: NaiveDate) -> Option<String> {
+    let meals = report.today_meals.as_deref();
+    let meals = meals.filter(|_| report.as_of == today)?;
+    Some(if meals == NO_MEAL { "None yet" } else { meals }.into())
 }

@@ -18,7 +18,7 @@ use helper::{fetch, first_sign_in, first_sign_in_left, load_summary, WEBKIT_DIR}
 pub(super) use hours::{counted_on_as_of, Hours};
 use iced::Task;
 pub use report::Day;
-pub use report::{Report, TodayRow};
+pub use report::{Report, TodayRow, NO_MEAL};
 pub use status::{Command, Failure, Status, View};
 
 /// A report for tests of what's drawn from one.
@@ -756,5 +756,70 @@ mod tests {
         assert_eq!(q.title, "3 of 7 days counted");
         assert_eq!((rows[0].1.as_str(), rows[0].2), ("3h 00m", "Counted"));
         assert_eq!(day.detail, "Attendo counted 3h 00m.");
+    }
+
+    #[test]
+    fn meals_show_for_past_days_today_and_a_day_off() {
+        use crate::app::view::ask::Part;
+        use crate::app::Modal;
+        let (mut app, home, folder) = linked_app("meals");
+        at_the_time(&mut app, "2026-12-13", (15, 0), 3 * 3600);
+        let read = |app: &mut App, today: &str| {
+            let text = format!("2026-12-11 2026-12-17 10800 108000 115200 -1 0 1 10800 0 0 0 0 0 0 - ?\n2026-12-13{today}\n2026-12-12 10800 1 ? ? Breakfast · Lunch\n2026-12-11 -1 ? ? ? Dinner");
+            let _ = app.update(Msg::AttendoResult(accept_summary(&folder, &text, None)));
+        };
+        // A past day's page: its words and its meals.
+        let past = |app: &mut App, index| {
+            let _ = app.update(Msg::LogTimeHistory {
+                previous: false,
+                index: Some(index),
+            });
+            let q = app.question().unwrap();
+            let meals = q.parts.iter().find_map(|p| match p {
+                Part::Lines(lines) => lines.iter().find(|l| l.title == "Meals"),
+                _ => None,
+            });
+            (q.detail.to_string(), meals.map(|l| l.detail.to_string()))
+        };
+        // A day's popup in Log time.
+        let popup = |app: &mut App, ago| {
+            app.logtime.selected_days_ago = Some(ago);
+            app.open(Modal::LogTimeDay);
+            let facts = app.question().unwrap().facts;
+            facts
+                .into_iter()
+                .find(|(name, _)| name == "Meals")
+                .map(|(_, says)| says.to_string())
+        };
+        read(&mut app, " meals Lunch");
+        let yesterday = past(&mut app, 0);
+        let day_off = past(&mut app, 1);
+        let lunch = popup(&mut app, 0);
+        let popups = [popup(&mut app, 1), popup(&mut app, 2)];
+        read(&mut app, " meals No meal");
+        let none_yet = popup(&mut app, 0);
+        read(&mut app, "");
+        let not_said = popup(&mut app, 0);
+        // Midnight passes: a meal had shows, one missing isn't called missed.
+        read(&mut app, " meals Lunch");
+        at_the_time(&mut app, "2026-12-14", (0, 5), 300);
+        let kept = past(&mut app, 0).1;
+        read(&mut app, " meals No meal");
+        let unsure = past(&mut app, 0).1;
+        drop(app);
+        fs::remove_dir_all(home).unwrap();
+        assert_eq!(yesterday.0, "Attendo counted 3h 00m.");
+        assert_eq!(yesterday.1.as_deref(), Some("Breakfast · Lunch"));
+        assert_eq!(day_off.0, "Attendo has no hours for this day.");
+        assert_eq!(day_off.1.as_deref(), Some("Dinner"));
+        assert_eq!(lunch.as_deref(), Some("Lunch"));
+        assert_eq!(
+            popups.each_ref().map(|m| m.as_deref()),
+            [Some("Breakfast · Lunch"), Some("Dinner")]
+        );
+        assert_eq!(none_yet.as_deref(), Some("None yet"));
+        assert_eq!(not_said, None);
+        assert_eq!(kept.as_deref(), Some("Lunch"));
+        assert_eq!(unsure, None);
     }
 }
